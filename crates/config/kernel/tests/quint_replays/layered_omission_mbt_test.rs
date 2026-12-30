@@ -37,8 +37,9 @@ impl EnvProvider for Variables {
   }
 }
 
+/// One resolved document, with what the spec and the resolver say about it.
 #[derive(Debug, PartialEq, Eq)]
-struct Mismatch {
+struct Replay {
   document: String,
   expected: String,
   actual: String,
@@ -88,29 +89,23 @@ fn reading(document: &str, has_variables: bool, path: &str) -> String {
   }
 }
 
-fn replay_walk(trace: &ConfigValue, seen: &mut BTreeSet<String>) -> Result<(), Mismatch> {
-  for step in extract_states(trace) {
-    let state = member(step, "state");
-    if field_str(member(step, "lastAction"), "tag") == "Begin" {
-      continue;
-    }
-    let (text, path) = document_text(member(member(state, "document"), "text"));
-    let has_variables = matches!(member(member(state, "document"), "env"), ConfigValue::Bool(true, _));
-    let document = format!("{text} ({})", if has_variables { "with variables" } else { "without variables" });
-    let expected = field_str(member(state, "reading"), "tag");
-    let actual = reading(text, has_variables, path);
-    if actual != expected {
-      return Err(Mismatch { document, expected: expected.to_owned(), actual });
-    }
-    seen.insert(document);
+fn replay_document(state: &ConfigValue) -> Replay {
+  let document = member(state, "document");
+  let (text, path) = document_text(member(document, "text"));
+  let has_variables = matches!(member(document, "env"), ConfigValue::Bool(true, _));
+  Replay {
+    document: format!("{text} ({})", if has_variables { "with variables" } else { "without variables" }),
+    expected: field_str(member(state, "reading"), "tag").to_owned(),
+    actual: reading(text, has_variables, path),
   }
-  Ok(())
 }
 
-fn replay_traces(traces: &[ConfigValue]) -> Result<BTreeSet<String>, Mismatch> {
-  let mut seen = BTreeSet::new();
-  traces.iter().try_for_each(|trace| replay_walk(trace, &mut seen))?;
-  Ok(seen)
+/// The documents of the walks, or the first one on which the resolver differs from the spec.
+fn replay_traces(traces: &[ConfigValue]) -> Result<BTreeSet<String>, Replay> {
+  let steps = traces.iter().flat_map(extract_states);
+  let resolved = steps.filter(|step| field_str(member(step, "lastAction"), "tag") != "Begin");
+  let replays = resolved.map(|step| replay_document(member(step, "state")));
+  replays.map(|replay| if replay.actual == replay.expected { Ok(replay.document) } else { Err(replay) }).collect()
 }
 
 /// The walks reach every document: 17 texts, with variables and without.
@@ -120,9 +115,9 @@ fn matches_every_document(traces: &[ConfigValue]) {
 }
 
 fn rejects(traces: &[ConfigValue], document: &str, expected: &str, actual: &str) {
-  let mismatch = replay_traces(traces).expect_err("the walks of a broken model must diverge");
+  let different = replay_traces(traces).expect_err("the walks of a broken model must diverge");
   let (document, expected, actual) = (document.to_owned(), expected.to_owned(), actual.to_owned());
-  assert_eq!(mismatch, Mismatch { document, expected, actual });
+  assert_eq!(different, Replay { document, expected, actual });
 }
 
 fn rejects_a_hidden_lost_entry(traces: &[ConfigValue]) {

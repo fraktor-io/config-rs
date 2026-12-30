@@ -6,20 +6,21 @@
 //! open when a field without a value hides the variable of its name. The expected values were observed on the published
 //! `com.typesafe:config:1.4.9`, except where a test says otherwise.
 
-use std::collections::BTreeMap;
-
 use fraktor_config_kernel::{resolve::ResolveOptions, Config, ConfigError};
 use fraktor_config_port::{EnvError, EnvProvider};
 
-struct MemoryEnv(BTreeMap<&'static str, &'static str>);
+/// The paths that have a variable. Its value is the path in capitals and without dots, as `GC` for `g.c`.
+const VARIABLES: [&str; 6] = ["g.c", "g.d", "g.e.c", "p.d", "p.x", "p.q.x"];
 
-impl EnvProvider for MemoryEnv {
+struct NamedAfterPaths;
+
+impl EnvProvider for NamedAfterPaths {
   fn get(&self, name: &str) -> Result<Option<String>, EnvError> {
-    Ok(self.0.get(name).map(|value| (*value).to_owned()))
+    Ok(VARIABLES.contains(&name).then(|| name.replace('.', "").to_uppercase()))
   }
 
   fn names_with_prefix(&self, prefix: &str) -> Result<Vec<String>, EnvError> {
-    Ok(self.0.keys().filter(|name| name.starts_with(prefix)).map(|name| (*name).to_owned()).collect())
+    Ok(VARIABLES.iter().filter(|name| name.starts_with(prefix)).map(|name| (*name).to_owned()).collect())
   }
 }
 
@@ -33,15 +34,9 @@ fn outcome(result: Result<Config, ConfigError>) -> String {
 }
 
 fn with_env(hocon: &str) -> String {
-  let env = MemoryEnv(BTreeMap::from([
-    ("g.c", "GC"),
-    ("g.d", "GD"),
-    ("g.e.c", "GEC"),
-    ("p.d", "PD"),
-    ("p.x", "PX"),
-    ("p.q.x", "PQX"),
-  ]));
-  outcome(Config::parse_str(hocon).and_then(|config| config.resolve_with_env(ResolveOptions::default(), &env)))
+  outcome(
+    Config::parse_str(hocon).and_then(|config| config.resolve_with_env(ResolveOptions::default(), &NamedAfterPaths)),
+  )
 }
 
 fn without_env(hocon: &str) -> String {
