@@ -4,6 +4,7 @@
   "invariant": "inductive",
   "max_steps": 1,
   "timeout_sec": 60,
+  "weight_sec": 136,
   "full_max_steps": 1,
   "full_timeout_sec": 90
 }

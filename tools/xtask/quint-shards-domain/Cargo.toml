@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# The decisions behind `cargo xtask quint-shards`. tools/lean/tooling/QuintShards proves them.
+[package]
+name = "quint-shards-domain"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.95"
+license = "Apache-2.0"
+publish = false
+
+[lints]
+workspace = true

@@ -19,7 +19,7 @@ use crate::{
   error::{Error, Result},
   fail, files,
   git::{Git, RemoteTags},
-  lean, packaging, quint, release_gate, release_notes, syn_check,
+  lean, packaging, quint, quint_shards, release_gate, release_notes, syn_check,
   version::{latest_stable, Version},
   workspace::Metadata,
 };
@@ -46,6 +46,9 @@ usage: cargo xtask <command>
   crates-io confirm-all --manifest <path>
   quint-check typecheck
   quint-check mbt-replays-check
+  quint-shards plan [--shards 1|2|4|8|16] [--workers <n>] [--budget <seconds>] [--format json|text]
+  quint-shards verify-partition
+  quint-shards run --shard <K/N>
   lean-verify check-isolation
   lean-verify fetch-aeneas --download-dir <dir> --aeneas-dir <dir> [--arch x86_64|aarch64]
   lean-verify install-charon-toolchain --aeneas-dir <dir>
@@ -71,6 +74,7 @@ pub fn run(args: &[String]) -> Result<()> {
     | ["release-gate", command] => release_gate_command(&root, command, after(2)),
     | ["crates-io", command] => crates_io_command(&root, command, after(2)),
     | ["quint-check", command] => quint_command(&root, command, after(2)),
+    | ["quint-shards", command] => quint_shards_command(&root, command, after(2)),
     | ["lean-verify", command] => lean_command(&root, command, after(2)),
     | ["help" | "--help" | "-h", ..] => {
       println!("{USAGE}");
@@ -249,6 +253,32 @@ fn quint_command(root: &Path, command: &str, rest: &[String]) -> Result<()> {
     | "typecheck" => quint::typecheck(root),
     | "mbt-replays-check" => quint::check_registrations(root),
     | other => unknown("quint-check", other),
+  }
+}
+
+fn quint_shards_command(root: &Path, command: &str, rest: &[String]) -> Result<()> {
+  match command {
+    | "plan" => {
+      let args = Args::flags(rest, &["shards", "workers", "budget", "format"])?;
+      let count = quint_shards::parse_count(args.optional("shards").unwrap_or("1"))?;
+      let workers = args.optional("workers").map_or(Ok(1), |text| quint_shards::parse_positive("workers", text))?;
+      let budget = args.optional("budget").map(|text| quint_shards::parse_positive("budget", text)).transpose()?;
+      let report = quint_shards::report(root, count, workers, budget)?;
+      match args.optional("format").unwrap_or("json") {
+        | "json" => {
+          println!("{}", serde_json::to_string(&report).map_err(|error| Error::new(error.to_string()))?);
+        },
+        | "text" => print!("{report}"),
+        | other => fail!("unknown format `{other}`"),
+      }
+      Ok(())
+    },
+    | "verify-partition" => Args::flags(rest, &[]).and_then(|_| quint_shards::verify_partition(root)),
+    | "run" => {
+      let args = Args::flags(rest, &["shard"])?;
+      quint_shards::run(root, args.required("shard")?.parse()?)
+    },
+    | other => unknown("quint-shards", other),
   }
 }
 

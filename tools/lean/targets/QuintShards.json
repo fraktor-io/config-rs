@@ -1,0 +1,21 @@
+{
+  "rust_paths": [
+    "tools/xtask/quint-shards-domain/src/lib.rs", "tools/xtask/quint-shards-domain/src/lpt.rs",
+    "tools/xtask/quint-shards-domain/src/shard_balance.rs", "tools/xtask/quint-shards-domain/src/shard_count.rs"
+  ],
+  "src_dir": "tooling",
+  "lean_paths": ["tools/lean/tooling/QuintShards.lean", "tools/lean/tooling/QuintShards/*"],
+  "axioms_file": "tooling/QuintShards/Axioms.lean",
+  "extract": {
+    "crate_dir": "tools/xtask/quint-shards-domain",
+    "start_from": "crate::shard_balance::wall_floor,crate::shard_balance::outlier_count,crate::shard_balance::over_sharded,crate::shard_count::ShardCount::of,crate::shard_count::ShardCount::number,crate::shard_count::gate_accepts,crate::lpt::lightest",
+    "rustc_cap_lints": true,
+    "cargo_args": ["--lib"],
+    "llbc_name": "QuintShards.llbc",
+    "aeneas_flags": ["-all-computable", "-loops-to-rec", "-split-files"],
+    "generated_files": [
+      {"generated": "Types.lean", "committed": "tools/lean/tooling/QuintShards/Types.lean"},
+      {"generated": "Funs.lean", "committed": "tools/lean/tooling/QuintShards/Funs.lean"}
+    ]
+  }
+}

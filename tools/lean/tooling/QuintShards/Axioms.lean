@@ -1,0 +1,37 @@
+-- SPDX-License-Identifier: Apache-2.0
+import QuintShards
+
+#print axioms QuintShards.Balance.max_val
+#print axioms QuintShards.Balance.add_capped_spec
+#print axioms QuintShards.Balance.mul_capped_spec
+#print axioms QuintShards.Balance.at_least_one_spec
+#print axioms QuintShards.Balance.ceil_div_spec
+#print axioms QuintShards.Balance.total_weight_loop_spec
+#print axioms QuintShards.Balance.total_weight_refines
+#print axioms QuintShards.Balance.max_weight_loop_spec
+#print axioms QuintShards.Balance.max_weight_refines
+#print axioms QuintShards.Balance.is_outlier_iff
+#print axioms QuintShards.Balance.outlier_count_loop_spec
+#print axioms QuintShards.Balance.outlier_count_refines
+#print axioms QuintShards.Balance.balanced_share_refines
+#print axioms QuintShards.Balance.wall_floor_refines
+#print axioms QuintShards.Balance.effective_shards_refines
+#print axioms QuintShards.Balance.over_sharded_iff
+#print axioms QuintShards.Balance.k_eff_pos
+#print axioms QuintShards.Balance.ceilDiv_le_iff
+#print axioms QuintShards.Balance.settles_iff
+#print axioms QuintShards.Balance.settles_iff_at_least_k_eff
+#print axioms QuintShards.Balance.empty_weights
+#print axioms QuintShards.Balance.zero_max_k_eff
+#print axioms QuintShards.Balance.single_item
+#print axioms QuintShards.Proofs.of_cases
+#print axioms QuintShards.Proofs.size_injective
+#print axioms QuintShards.Proofs.is_size_iff
+#print axioms QuintShards.Proofs.of_accepts_iff
+#print axioms QuintShards.Proofs.number_spec
+#print axioms QuintShards.Proofs.number_round_trip
+#print axioms QuintShards.Proofs.gate_accepts_iff
+#print axioms QuintShards.Proofs.lightest_loop_spec
+#print axioms QuintShards.Proofs.lightest_spec
+#print axioms QuintShards.Proofs.count_with_one_more
+#print axioms QuintShards.Proofs.split_is_complete

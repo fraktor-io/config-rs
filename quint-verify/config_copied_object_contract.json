@@ -4,6 +4,7 @@
   "invariant": "invariant",
   "max_steps": 2,
   "timeout_sec": 60,
+  "weight_sec": 2,
   "full_max_steps": 4,
   "full_timeout_sec": 90
 }

@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use super::{axioms, target::Target, LEAN_DIR, PRODUCT_DIR, TARGETS_DIR};
+use super::{axioms, target::Target, LEAN_DIR, SOURCE_DIRS, TARGETS_DIR};
 use crate::{
   error::{Error, Result},
   files,
@@ -20,19 +20,19 @@ pub fn check(root: &Path) -> Result<()> {
   let present = Git::new(root).present_files()?;
   let mut violations = Vec::new();
 
-  let libraries = files::stems(&root.join(PRODUCT_DIR), "lean")?;
-  for library in &libraries {
-    if !targets.iter().any(|target| target.name == *library) {
-      violations.push(format!("{PRODUCT_DIR}/{library}.lean: {TARGETS_DIR}/{library}.json is missing"));
+  for dir in SOURCE_DIRS {
+    for library in files::stems(&root.join(LEAN_DIR).join(dir), "lean")? {
+      if !targets.iter().any(|target| target.name == library && target.file.src_dir == dir) {
+        violations.push(format!("{LEAN_DIR}/{dir}/{library}.lean: no {TARGETS_DIR}/{library}.json with this src_dir"));
+      }
     }
   }
   for target in &targets {
-    let found = target_violations(root, target, &libraries, &present)?;
+    let found = target_violations(root, target, &present)?;
     violations.extend(found.into_iter().map(|what| format!("{TARGETS_DIR}/{}.json: {what}", target.name)));
   }
 
-  let sources: Vec<_> =
-    present.iter().filter(|path| path.starts_with(PRODUCT_DIR) && path.ends_with(".lean")).collect();
+  let sources: Vec<_> = present.iter().filter(|path| is_proof_source(path)).collect();
   for path in &sources {
     let code = lean_code(&files::read(&root.join(path))?);
     for word in FORBIDDEN {
@@ -45,14 +45,21 @@ pub fn check(root: &Path) -> Result<()> {
   Ok(())
 }
 
-fn target_violations(root: &Path, target: &Target, libraries: &[String], present: &[String]) -> Result<Vec<String>> {
+fn is_proof_source(path: &str) -> bool {
+  let inside = path.strip_prefix(LEAN_DIR).and_then(|path| path.strip_prefix('/'));
+  let dir = inside.and_then(|path| path.split_once('/')).map(|(dir, _)| dir);
+  dir.is_some_and(|dir| SOURCE_DIRS.contains(&dir)) && path.ends_with(".lean")
+}
+
+fn target_violations(root: &Path, target: &Target, present: &[String]) -> Result<Vec<String>> {
   let mut found = Vec::new();
   let file = &target.file;
-  if !libraries.contains(&target.name) {
-    found.push(format!("{PRODUCT_DIR}/{}.lean is missing", target.name));
+  if !SOURCE_DIRS.contains(&file.src_dir.as_str()) {
+    found.push(format!("src_dir must be one of {}", SOURCE_DIRS.join(", ")));
   }
-  if format!("{LEAN_DIR}/{}", file.src_dir) != PRODUCT_DIR {
-    found.push(format!("src_dir must be the directory of {PRODUCT_DIR}"));
+  let library = format!("{LEAN_DIR}/{}/{}.lean", file.src_dir, target.name);
+  if !root.join(&library).is_file() {
+    found.push(format!("{library} is missing"));
   }
   if file.rust_paths.is_empty() || file.extract.generated_files.is_empty() {
     found.push("rust_paths and generated_files must not be empty".to_owned());
@@ -107,11 +114,59 @@ mod tests {
     root
   }
 
+  /// Adds a target whose proofs are in `tools/lean/tooling` to a [`repository`].
+  fn add_tooling_target(root: &Path) {
+    let json = TARGET_JSON.replace("product", "tooling").replace("ConfigA", "ToolB");
+    fs::write(root.join("tools/lean/targets/ToolB.json"), json).unwrap();
+    let copy = root.join("tools/lean/tooling");
+    fs::create_dir_all(copy.join("ToolB")).unwrap();
+    fs::write(copy.join("ToolB.lean"), "import ToolB.Funs\n").unwrap();
+    for file in ["Funs.lean", "Template.lean", "Axioms.lean"] {
+      fs::copy(root.join("tools/lean/product/ConfigA").join(file), copy.join("ToolB").join(file)).unwrap();
+    }
+  }
+
   #[test]
   fn a_complete_target_passes() {
     let root = repository("complete");
     check(&root).unwrap();
+    add_tooling_target(&root);
+    check(&root).unwrap();
     fs::remove_dir_all(root).unwrap();
+  }
+
+  #[test]
+  fn the_tooling_proofs_follow_the_same_rules() {
+    let breakages = [
+      ("tooling-sorry", "tools/lean/tooling/ToolB/Funs.lean", "theorem a : 1 = 2 := sorry\n", "Funs.lean:1: `sorry`"),
+      ("tooling-orphan", "tools/lean/tooling/ToolC.lean", "\n", "tooling/ToolC.lean: no tools/lean/targets/ToolC.json"),
+      (
+        "tooling-twin",
+        "tools/lean/tooling/ConfigA.lean",
+        "\n",
+        "tooling/ConfigA.lean: no tools/lean/targets/ConfigA.json",
+      ),
+    ];
+    for (name, path, content, message) in breakages {
+      let root = repository(name);
+      add_tooling_target(&root);
+      fs::write(root.join(path), content).unwrap();
+      let error = check(&root).unwrap_err().to_string();
+      assert!(error.contains(message), "{name}: {error}");
+      fs::remove_dir_all(root).unwrap();
+    }
+  }
+
+  #[test]
+  fn a_target_must_be_in_a_known_directory_and_have_its_library_there() {
+    for (src_dir, message) in [("examples", "src_dir must be one of"), ("tooling", "tooling/ConfigA.lean is missing")] {
+      let root = repository(&format!("src-dir-{src_dir}"));
+      let json = TARGET_JSON.replace(r#""src_dir": "product""#, &format!(r#""src_dir": "{src_dir}""#));
+      fs::write(root.join("tools/lean/targets/ConfigA.json"), json).unwrap();
+      let error = check(&root).unwrap_err().to_string();
+      assert!(error.contains(message), "{src_dir}: {error}");
+      fs::remove_dir_all(root).unwrap();
+    }
   }
 
   #[test]
@@ -129,7 +184,7 @@ mod tests {
       ),
       ("sorry-ax", "tools/lean/product/ConfigA/Funs.lean", Some("def a := sorryAx False\n"), "Funs.lean:1: `sorryAx`"),
       ("axiom", "tools/lean/product/ConfigA/Funs.lean", Some("private axiom a : 1 = 2\n"), "Funs.lean:1: `axiom`"),
-      ("target", "tools/lean/product/ConfigB.lean", Some("\n"), "targets/ConfigB.json is missing"),
+      ("target", "tools/lean/product/ConfigB.lean", Some("\n"), "no tools/lean/targets/ConfigB.json"),
     ];
     for (name, path, content, message) in breakages {
       let root = repository(name);

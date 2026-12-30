@@ -16,6 +16,7 @@ pub mod lean;
 pub mod packaging;
 pub mod process;
 pub mod quint;
+pub mod quint_shards;
 pub mod release_gate;
 pub mod release_notes;
 pub mod source_text;

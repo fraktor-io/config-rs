@@ -12,5 +12,6 @@ pub use isolation::check as check_isolation;
 pub use pipeline::{build, diff, extract, install_charon_toolchain, sync_generated, verify_axioms};
 
 const LEAN_DIR: &str = "tools/lean";
-const PRODUCT_DIR: &str = "tools/lean/product";
+/// The directories of `tools/lean` that hold proofs: about the library crates, and about the repository automation.
+const SOURCE_DIRS: [&str; 2] = ["product", "tooling"];
 const TARGETS_DIR: &str = "tools/lean/targets";

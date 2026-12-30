@@ -3,6 +3,10 @@ name: Quint Verify
 
 # Typechecks the Quint specifications, and replays freshly generated traces of them against the Rust code. The
 # negative controls replay a deliberately broken model and require the replay to reject it.
+#
+# The repository variable QUINT_VERIFY_SHARDS sets the number of shards: 1, 2, 4, 8, or 16, and 1 without it.
+# `cargo xtask quint-shards plan` shows the split of the specifications and `k_eff`, from which on more
+# shards do not lower the bound that the heaviest specification sets.
 on:
   pull_request:
   merge_group:
@@ -25,12 +29,49 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  plan:
+    name: Plan Quint shards
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      shard-count: ${{ steps.shards.outputs.shard-count }}
+      shards-json: ${{ steps.shards.outputs.shards-json }}
+    steps:
+      - name: Plan the Quint shards
+        id: shards
+        env:
+          QUINT_VERIFY_SHARDS: ${{ vars.QUINT_VERIFY_SHARDS }}
+        run: |
+          count="${QUINT_VERIFY_SHARDS:-1}"
+          case "$count" in
+            1|2|4|8|16) ;;
+            *)
+              printf '::error::The repository variable QUINT_VERIFY_SHARDS is %q, but only 1, 2, 4, 8, and 16 are allowed.\n' "$count"
+              exit 1
+              ;;
+          esac
+          {
+            echo "shard-count=$count"
+            echo "shards-json=[$(seq "$count" | paste -sd, -)]"
+          } >> "$GITHUB_OUTPUT"
+
   quint:
-    name: Typecheck and live replays
+    name: Typecheck and live replays (${{ matrix.shard }}/${{ needs.plan.outputs.shard-count }})
+    needs: [plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.shard-count != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards-json) }}
+    env:
+      SHARD: ${{ matrix.shard }}
+      SHARD_COUNT: ${{ needs.plan.outputs.shard-count }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -46,6 +87,37 @@ jobs:
       - uses: ./.github/actions/quint-evaluator
         with:
           token: ${{ github.token }}
-      - run: makers quint-typecheck
-      - run: makers quint-check
-      - run: makers test-mbt-live
+      - name: Check that every specification and replay runs in exactly one shard
+        run: cargo xtask quint-shards verify-partition
+      - name: Summarize the split
+        if: matrix.shard == 1
+        run: cargo xtask quint-shards plan --shards "$SHARD_COUNT" --format text >> "$GITHUB_STEP_SUMMARY"
+      - if: matrix.shard == 1
+        run: makers quint-check
+      - name: Typecheck and replay the specifications of this shard
+        run: cargo xtask quint-shards run --shard "${SHARD}/${SHARD_COUNT}"
+
+  # The one check to require. GitHub reports a skipped job as passed, so this job runs always and accepts only success.
+  gate:
+    name: Quint Verify gate
+    needs: [plan, quint]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every Quint shard
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          QUINT_RESULT: ${{ needs.quint.result }}
+          SHARD_COUNT: ${{ needs.plan.outputs.shard-count }}
+          SHARDS_JSON: ${{ needs.plan.outputs.shards-json }}
+        run: |
+          case "$SHARD_COUNT" in
+            1|2|4|8|16) shards="[$(seq "$SHARD_COUNT" | paste -sd, -)]" ;;
+            *) shards='' ;;
+          esac
+          if [[ -z "$shards" || "$SHARDS_JSON" != "$shards" || "$PLAN_RESULT" != success || "$QUINT_RESULT" != success ]]; then
+            printf '::error::The plan returned %q and the shards %q of %q returned %q.\n' "$PLAN_RESULT" "$SHARDS_JSON" "$SHARD_COUNT" "$QUINT_RESULT"
+            exit 1
+          fi

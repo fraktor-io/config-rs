@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 name: Lean Verify
 
-# Translates fraktor-config-domain to Lean 4 with Charon and Aeneas, and checks the proofs against the result.
+# Translates fraktor-config-domain and quint-shards-domain to Lean 4 with Charon and Aeneas, and checks the proofs
+# against the result.
 # tools/lean/targets/<Name>.json declares each target, and `cargo xtask lean-verify` runs the steps.
 on:
   pull_request:
