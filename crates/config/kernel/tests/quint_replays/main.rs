@@ -13,5 +13,6 @@ mod config_whole_concat_mbt_test;
 mod copied_reading_mbt_test;
 mod covered_object_mbt_test;
 mod include_budget_mbt_test;
+mod layered_omission_mbt_test;
 mod list_index_probe_mbt_test;
 mod mbt_support_test;
