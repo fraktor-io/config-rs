@@ -2,7 +2,7 @@
 
 This guide is for maintainers. It describes how a version of the five library crates is prepared, tagged, and published.
 
-No version has been released yet, and uploads to crates.io are switched off.
+Version `0.1.0` of all five crates is on crates.io. It was uploaded by hand, because Trusted Publishing needs a crate that exists. Uploads by the release workflow are switched on: `PUBLISH_CRATES_IO` is `'true'`, and every later `0.x` release goes out through Trusted Publishing without a required reviewer.
 
 ## Versions
 
@@ -18,7 +18,7 @@ The switches are constants in the workflows, so a change to them goes through a 
 | :--- | :--- | :--- | :--- |
 | `PUSH_RELEASE_TAG` | `lib-bump-version.yml` | `'true'` | A merged version bump gets its tag |
 | `PUSH_RELEASE_TAG` | `lib-release.yml` | `'true'` | A tag creates a GitHub Release |
-| `PUBLISH_CRATES_IO` | `lib-release.yml` | `'false'` | A tag also uploads the crates to crates.io |
+| `PUBLISH_CRATES_IO` | `lib-release.yml` | `'true'` | A tag also uploads the crates to crates.io |
 
 ## Set up the repository
 
@@ -39,13 +39,16 @@ Without the App, `Lib Bump Version` opens no pull request, and it only warns whe
 
 ### The first release
 
-The workspace is already at `0.1.0`, and **Lib Bump Version** accepts only a higher version. To release `0.1.0` itself, push its tag from a commit of `main`:
+The workspace is already at `0.1.0`, and **Lib Bump Version** accepts only a higher version. Push the tag of `0.1.0` yourself, on the commit that the uploaded crates were packaged from:
 
 ```sh
 git fetch origin
-cargo xtask release-gate verify-release --tag v0.1.0 --sha origin/main
-git push origin "$(git rev-parse origin/main)":refs/tags/v0.1.0
+sha=2c4009a0609894b0ad19cd99320e486b405d8d7a
+cargo xtask release-gate verify-release --tag v0.1.0 --sha "$sha"
+git push origin "$sha":refs/tags/v0.1.0
 ```
+
+Do not tag a later commit. Each package records its commit, so the sealed digests would differ from the checksums on crates.io, and the release would fail. The workflow file at this commit still has uploads switched off, so the tag creates only the GitHub Release.
 
 ### Rehearse or resume
 
@@ -68,16 +71,17 @@ Each accepted commit gets its own tag. The workflow warns about a commit that ch
 
 The workflow uses [Trusted Publishing](https://crates.io/docs/trusted-publishing). GitHub proves the identity of the run with an OIDC token, and crates.io exchanges it for a token that expires after a short time. The repository stores no crates.io token.
 
-### Turn on uploads
+### Register a crate
 
-crates.io lets you configure a trusted publisher only for a crate that exists, so the first version needs a token.
+The five current crates are registered. Repeat these steps for a new crate before the version bump of its first release. crates.io lets you configure a trusted publisher only for a crate that exists, so the first version of a crate needs a token.
 
-1. Check out the commit of the first release tag.
+1. Check out a commit of `main` that still has the last released version. The crates that the new crate depends on are then on crates.io already. If the new crate needs a change of them that is not released, release that change first.
 2. Create a crates.io API token with the scopes `publish-new` and `publish-update`, limited to `fraktor-config*` and with a short expiry. Pass it to Cargo with `cargo login`.
-3. Publish the crates in the order that `cargo xtask crates-io plan --format lines` prints. Run `cargo publish --locked -p <crate>` for each one.
+3. Publish the new crates in the order that `cargo xtask crates-io plan --format lines` prints. Run `cargo publish --locked -p <crate>` for each one.
 4. Revoke the token.
 5. In the settings of each crate on crates.io, add a trusted publisher with the repository `fraktor-io/config-rs`, the workflow `lib-release.yml`, and the environment `release`. Then turn on the option that requires trusted publishing for new versions.
-6. Set `PUBLISH_CRATES_IO` to `'true'` in a pull request.
+
+To stop uploads, set `PUBLISH_CRATES_IO` to `'false'` in a pull request.
 
 An upload cannot be undone. A version can only be [yanked](https://doc.rust-lang.org/cargo/commands/cargo-yank.html).
 

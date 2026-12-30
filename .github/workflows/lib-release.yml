@@ -30,8 +30,8 @@ concurrency:
 env:
   # Kill switch for the GitHub Release.
   PUSH_RELEASE_TAG: 'true'
-  # Uploads to crates.io cannot be undone. Turn this on only after the setup in docs/guides/releasing.md.
-  PUBLISH_CRATES_IO: 'false'
+  # Kill switch for crates.io. Trusted Publishing is active for `0.x` releases, and an upload cannot be undone.
+  PUBLISH_CRATES_IO: 'true'
 
 jobs:
   # This job runs the build scripts and the compiler, so it holds no credential.
@@ -60,6 +60,12 @@ jobs:
         env:
           TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
         run: |
+          # The whole value has to match, so a line break cannot reach `git fetch` or the outputs.
+          tag_format='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if [ -n "$TAG" ] && ! [[ "$TAG" =~ $tag_format ]]; then
+            echo "::error::The release tag must have the form vX.Y.Z, without leading zeros or a suffix."
+            exit 1
+          fi
           live=false
           publish=false
           sha="$GITHUB_SHA"
@@ -206,7 +212,7 @@ jobs:
           echo "::add-mask::${CARGO_REGISTRY_TOKEN}"
           export CARGO_REGISTRY_TOKEN
           revoke_token() {
-            "${request[@]}" --request DELETE --header "Authorization: ${CARGO_REGISTRY_TOKEN}" "$tokens" || true
+            "${request[@]}" --request DELETE --header "Authorization: Bearer ${CARGO_REGISTRY_TOKEN}" "$tokens" || true
           }
           trap revoke_token EXIT
 
