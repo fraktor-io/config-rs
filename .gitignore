@@ -1,6 +1,7 @@
 # Rust
 /target/
 /fuzz/target/
+/tools/xtask/target/
 /fuzz/artifacts/
 /fuzz/corpus/
 /fuzz/coverage/

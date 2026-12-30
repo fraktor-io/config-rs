@@ -1,0 +1,169 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Lib Bump Version
+
+# A manual run opens the pull request that raises the lockstep version. A push to main tags every verified version
+# bump that it carries. Both use a GitHub App token, because a tag pushed with GITHUB_TOKEN starts no workflow.
+# See docs/guides/releasing.md.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Next lockstep version (X.Y.Z)'
+        required: true
+        type: string
+      draft:
+        description: 'Open the pull request as a draft'
+        required: false
+        type: boolean
+        default: true
+  push:
+    branches: [main]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - fuzz/Cargo.lock
+
+permissions: {}
+
+defaults:
+  run:
+    # Runs bash with `pipefail`, which the default shell leaves out.
+    shell: bash
+
+concurrency:
+  group: lib-bump-version-${{ github.event_name }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+env:
+  # Kill switch for release tags. PUBLISH_CRATES_IO in lib-release.yml decides about uploads.
+  PUSH_RELEASE_TAG: 'true'
+
+jobs:
+  bump-pr:
+    name: Open the version bump
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Require the GitHub App
+        if: ${{ vars.MERGE_LINE_APP_ID == '' }}
+        run: |
+          echo "::error::Set the variable MERGE_LINE_APP_ID and the secret MERGE_LINE_APP_PRIVATE_KEY; see docs/guides/releasing.md."
+          exit 1
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/workspace-rust
+
+      - name: Check the release and the version
+        run: |
+          cargo xtask check-packaging
+          cargo xtask release-gate check-next "$VERSION"
+
+      - name: Raise the version in the manifest and the lockfiles
+        run: |
+          cargo xtask release-gate set-version "$VERSION"
+          cargo xtask release-gate update-lockfiles --version "$VERSION"
+          cargo xtask release-gate verify-bump --version "$VERSION"
+
+      - name: Create a GitHub App token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.MERGE_LINE_APP_ID }}
+          private-key: ${{ secrets.MERGE_LINE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Push the branch and open the pull request
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          branch="release/v${VERSION}"
+          title="chore(release): bump workspace version to v${VERSION}"
+          remote="https://github.com/${GITHUB_REPOSITORY}.git"
+          gh auth setup-git
+
+          git switch --create "$branch"
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit --all --message "$title"
+          # Only this workflow writes the branch, so a repeated run replaces what the earlier run pushed.
+          previous=$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/heads/${branch}" \
+            --jq "map(select(.ref == \"refs/heads/${branch}\")) | .[0].object.sha // empty")
+          git push "--force-with-lease=refs/heads/${branch}:${previous}" "$remote" "HEAD:refs/heads/${branch}"
+
+          body="Raises the lockstep version of every library crate to \`v${VERSION}\`.
+
+          The diff must hold only \`Cargo.toml\`, \`Cargo.lock\`, and \`fuzz/Cargo.lock\`. After the merge, \`Lib Bump Version\` verifies the commit and pushes the tag \`v${VERSION}\`."
+          url=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --base main --state open --json url --jq '.[0].url // empty')
+          if [ -z "$url" ]; then
+            options=()
+            if [ "$DRAFT" = true ]; then options+=(--draft); fi
+            url=$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" --title "$title" --body "$body" "${options[@]}")
+          fi
+          echo "Version bump to \`v${VERSION}\`: ${url}" >> "$GITHUB_STEP_SUMMARY"
+
+  # One push of the merge queue can carry several squash commits, so every commit of the push is a candidate.
+  tag-release:
+    name: Tag verified version bumps
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/workspace-rust
+
+      - name: Find the version bumps of this push
+        id: scan
+        env:
+          BEFORE: ${{ github.event.before }}
+          HEAD: ${{ github.sha }}
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          releases=$(cargo xtask release-gate scan-range --before "$BEFORE" --head "$HEAD")
+          echo "releases=${releases}" >> "$GITHUB_OUTPUT"
+          echo "Verified version bumps: \`${releases}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report a tag that cannot be pushed
+        if: ${{ steps.scan.outputs.releases != '[]' && (vars.MERGE_LINE_APP_ID == '' || env.PUSH_RELEASE_TAG != 'true') }}
+        env:
+          APP_ID: ${{ vars.MERGE_LINE_APP_ID }}
+        run: |
+          reason="PUSH_RELEASE_TAG is ${PUSH_RELEASE_TAG}"
+          if [ -z "$APP_ID" ]; then reason="the variable MERGE_LINE_APP_ID is not set"; fi
+          echo "::warning::No release tag was pushed: ${reason}. See docs/guides/releasing.md."
+          echo "No release tag was pushed: ${reason}." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create a GitHub App token
+        id: app
+        if: ${{ steps.scan.outputs.releases != '[]' && vars.MERGE_LINE_APP_ID != '' && env.PUSH_RELEASE_TAG == 'true' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.MERGE_LINE_APP_ID }}
+          private-key: ${{ secrets.MERGE_LINE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      - name: Push the release tags
+        if: ${{ steps.app.outputs.token != '' }}
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          RELEASES: ${{ steps.scan.outputs.releases }}
+        run: |
+          gh auth setup-git
+          # GitHub starts no workflow for a push of more than three tags, so each tag is pushed alone.
+          jq -r '.[] | "\(.sha) \(.tag)"' <<< "$RELEASES" | while read -r sha tag; do
+            git push "https://github.com/${GITHUB_REPOSITORY}.git" "${sha}:refs/tags/${tag}"
+            echo "Pushed \`${tag}\` at \`${sha}\`." >> "$GITHUB_STEP_SUMMARY"
+          done

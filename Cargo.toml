@@ -6,7 +6,7 @@ members = [
     "crates/config/adaptor-std",
     "crates/config/bundle",
 ]
-exclude = ["fuzz"]
+exclude = ["fuzz", "tools/xtask"]
 resolver = "2"
 
 [workspace.package]

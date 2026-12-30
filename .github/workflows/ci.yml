@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: Apache-2.0
+name: CI
+
+# Every step is a task of Makefile.toml, so `makers ci` runs the same checks locally.
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    # Runs bash with `pipefail`, which the default shell leaves out.
+    shell: bash
+
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: Format, Clippy, and docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/workspace-rust
+      - uses: ./.github/actions/cargo-make
+      - run: makers fmt-check
+      - run: makers clippy
+      - run: makers doc
+
+  test:
+    name: Tests and cached Quint replays
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/workspace-rust
+      - uses: ./.github/actions/cargo-make
+      - run: makers check
+      - run: makers test
+      - run: makers test-mbt-cache
+
+  no-std:
+    name: no_std builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/workspace-rust
+        with:
+          targets: thumbv7em-none-eabihf
+      - uses: ./.github/actions/cargo-make
+      - run: makers no-std
+
+  repository-rules:
+    name: Repository rules and xtask tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/workspace-rust
+      - uses: ./.github/actions/cargo-make
+      - run: makers xtask-test
+      - run: makers syn-check
+      - run: makers packaging-check
+      - run: makers quint-check
+      - run: makers lean-isolation
+
+  package:
+    name: Packages and fuzz targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/workspace-rust
+      - uses: ./.github/actions/cargo-make
+      - run: makers package
+      - run: makers fuzz-check

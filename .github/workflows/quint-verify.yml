@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Quint Verify
+
+# Typechecks the Quint specifications, and replays freshly generated traces of them against the Rust code. The
+# negative controls replay a deliberately broken model and require the replay to reject it.
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    # Runs bash with `pipefail`, which the default shell leaves out.
+    shell: bash
+
+concurrency:
+  group: quint-verify-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  quint:
+    name: Typecheck and live replays
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/workspace-rust
+      - uses: ./.github/actions/cargo-make
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - uses: ./.github/actions/quint-evaluator
+        with:
+          token: ${{ github.token }}
+      - run: makers quint-typecheck
+      - run: makers quint-check
+      - run: makers test-mbt-live
