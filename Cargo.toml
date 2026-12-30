@@ -23,6 +23,10 @@ fraktor-config-port = { version = "0.2.0", path = "crates/config/port" }
 fraktor-config-kernel = { version = "0.2.0", path = "crates/config/kernel" }
 fraktor-config-adaptor-std = { version = "0.2.0", path = "crates/config/adaptor-std" }
 
+# From 1.100 on, Cargo turns `unused_crate_dependencies` into this lint, which only warns by default.
+[workspace.lints.cargo]
+unused_dependencies = "deny"
+
 [workspace.lints.rust]
 dropping_copy_types = "deny"
 missing_docs = "deny"

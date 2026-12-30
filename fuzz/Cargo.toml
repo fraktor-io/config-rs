@@ -24,6 +24,10 @@ workspace = true
 
 [workspace]
 
+# From 1.100 on, Cargo turns `unused_crate_dependencies` into this lint, which only warns by default.
+[workspace.lints.cargo]
+unused_dependencies = "deny"
+
 [workspace.lints.rust]
 unused_crate_dependencies = "deny"
 unused_results = "deny"

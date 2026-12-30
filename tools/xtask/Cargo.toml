@@ -23,6 +23,10 @@ workspace = true
 # Plain cargo commands on this manifest cover both packages.
 default-members = [".", "quint-shards-domain"]
 
+# From 1.100 on, Cargo turns `unused_crate_dependencies` into this lint, which only warns by default.
+[workspace.lints.cargo]
+unused_dependencies = "deny"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 unused_crate_dependencies = "deny"
