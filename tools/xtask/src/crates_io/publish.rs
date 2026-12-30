@@ -23,7 +23,9 @@ use crate::{
 };
 
 /// How long to wait for crates.io to serve one uploaded crate.
-pub const CONFIRM_BUDGET: Duration = Duration::from_secs(20 * 60);
+///
+/// The waits for all five crates have to fit into the 30 minutes that a Trusted Publishing token is valid.
+pub const CONFIRM_BUDGET: Duration = Duration::from_secs(5 * 60);
 
 /// Uploads one crate.
 pub type Upload<'a> = &'a dyn Fn(&str) -> Result<()>;
@@ -146,7 +148,7 @@ mod tests {
       served.borrow_mut().insert(name.to_owned(), manifest.crates[name].clone());
       Ok(())
     };
-    let result = run(&manifest, &Registry { get: &get, sleep: &|_| {} }, &upload);
+    let result = run(&manifest, &Registry { get: &get, sleep: &|_| {}, elapsed: &|| Duration::ZERO }, &upload);
     let result = result.map(|names| names.into_iter().map(str::to_owned).collect());
     (result, attempts.into_inner())
   }

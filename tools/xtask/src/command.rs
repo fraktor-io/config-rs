@@ -5,7 +5,7 @@
 use std::{
   io::Read as _,
   path::{Path, PathBuf},
-  time::Duration,
+  time::{Duration, Instant},
 };
 
 use crate::{
@@ -61,10 +61,7 @@ const MAIN_REF: &str = "origin/main";
 
 /// Runs the command that `args`, without the program name, describe.
 pub fn run(args: &[String]) -> Result<()> {
-  let (root, args) = match args {
-    | [flag, root, rest @ ..] if flag == "--root" => (PathBuf::from(root), rest),
-    | _ => (repository_root()?, args),
-  };
+  let (root, args) = split_root(args)?;
   let words: Vec<&str> = args.iter().take(2).map(String::as_str).collect();
   let after = |count: usize| args.get(count..).unwrap_or_default();
   match words.as_slice() {
@@ -83,10 +80,16 @@ pub fn run(args: &[String]) -> Result<()> {
   }
 }
 
-/// The repository that this tool was built in.
-fn repository_root() -> Result<PathBuf> {
-  let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-  root.canonicalize().map_err(|error| Error::at_path(&root, error))
+/// Splits `--root <dir>` from the rest. Without it, the root is the repository that this tool was built in.
+///
+/// Some commands start programs in another directory, so the root is always absolute.
+fn split_root(args: &[String]) -> Result<(PathBuf, &[String])> {
+  let (root, rest) = match args {
+    | [flag, root, rest @ ..] if flag == "--root" => (PathBuf::from(root), rest),
+    | _ => (Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."), args),
+  };
+  let root = root.canonicalize().map_err(|error| Error::at_path(&root, error))?;
+  Ok((root, rest))
 }
 
 fn unknown<T>(group: &str, command: &str) -> Result<T> {
@@ -171,7 +174,8 @@ fn release_notes_command(root: &Path, rest: &[String]) -> Result<()> {
 }
 
 fn crates_io_command(root: &Path, command: &str, rest: &[String]) -> Result<()> {
-  let registry = Registry { get: &https_get, sleep: &std::thread::sleep };
+  let start = Instant::now();
+  let registry = Registry { get: &https_get, sleep: &std::thread::sleep, elapsed: &|| start.elapsed() };
   let load_manifest = |args: &Args| ReleaseManifest::load(&args.path("manifest")?);
   match command {
     | "plan" => {
@@ -276,5 +280,23 @@ fn lean_command(root: &Path, command: &str, rest: &[String]) -> Result<()> {
     | "build" => Args::flags(rest, &[]).and_then(|_| lean::build(root)),
     | "verify-axioms" => Args::flags(rest, &[]).and_then(|_| lean::verify_axioms(root)),
     | other => unknown("lean-verify", other),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn a_relative_root_becomes_absolute() {
+    let args = ["--root", ".", "syn-check"].map(str::to_owned);
+    let (root, rest) = split_root(&args).unwrap();
+    assert_eq!(root, std::env::current_dir().unwrap().canonicalize().unwrap());
+    assert_eq!(rest, ["syn-check"]);
+  }
+
+  #[test]
+  fn a_missing_root_is_an_error() {
+    assert!(split_root(&["--root", "no/such/directory"].map(str::to_owned)).is_err());
   }
 }

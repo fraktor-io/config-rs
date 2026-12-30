@@ -53,11 +53,13 @@ pub type Get<'a> = &'a dyn Fn(&str) -> Result<(u16, Vec<u8>)>;
 pub struct Registry<'a> {
   pub get: Get<'a>,
   pub sleep: &'a dyn Fn(Duration),
+  /// A clock that never goes back.
+  pub elapsed: &'a dyn Fn() -> Duration,
 }
 
 /// The `get` of a [`Registry`] that asks the real crates.io.
 pub fn https_get(url: &str) -> Result<(u16, Vec<u8>)> {
-  http::get(url, &["Cache-Control: no-cache"], None).map(|response| (response.status, response.body))
+  http::get(url, &["Cache-Control: no-cache"]).map(|response| (response.status, response.body))
 }
 
 fn pause(attempt: u32) -> Duration {
@@ -140,7 +142,7 @@ impl Registry<'_> {
 
   /// Waits, for `budget` at most, until the index and the API serve the expected checksum.
   pub fn confirm(&self, expected: Expected<'_>, budget: Duration) -> Result<()> {
-    let mut waited = Duration::ZERO;
+    let start = (self.elapsed)();
     let mut attempt = 0;
     loop {
       if self.status(expected)? == Status::Published {
@@ -148,11 +150,12 @@ impl Registry<'_> {
         return Ok(());
       }
       let next = pause(attempt);
+      // The requests and their retries take time too, so the clock decides and not the sum of the pauses.
+      let waited = (self.elapsed)().saturating_sub(start);
       if waited + next > budget {
         fail!("{} {} is not visible on crates.io after {waited:?}", expected.name, expected.version);
       }
       (self.sleep)(next);
-      waited += next;
       attempt += 1;
     }
   }
@@ -190,7 +193,7 @@ pub mod tests {
         let body = if url.starts_with(INDEX) { &index } else { &api };
         Ok(body.as_ref().map_or((404, Vec::new()), |body| (200, body.clone().into_bytes())))
       };
-      Registry { get: &get, sleep: &|_| {} }.status(expected)
+      Registry { get: &get, sleep: &|_| {}, elapsed: &|| Duration::ZERO }.status(expected)
     };
     let index = Some(index_line("0.0.9", &other) + &index_line("0.1.0", &sha));
     let api = Some(api_body("0.1.0", &sha));
@@ -207,7 +210,7 @@ pub mod tests {
     let answers = RefCell::new(vec![(200, b"ok".to_vec()), (503, Vec::new()), (429, Vec::new())]);
     let sleeps = Cell::new(0);
     let get = |_: &str| Ok(answers.borrow_mut().pop().unwrap());
-    let registry = Registry { get: &get, sleep: &|_| sleeps.set(sleeps.get() + 1) };
+    let registry = Registry { get: &get, sleep: &|_| sleeps.set(sleeps.get() + 1), elapsed: &|| Duration::ZERO };
     assert_eq!(registry.fetch("u").unwrap(), Some(b"ok".to_vec()));
     assert_eq!(sleeps.get(), 2);
 
@@ -216,7 +219,7 @@ pub mod tests {
       calls.set(calls.get() + 1);
       Ok((403, Vec::new()))
     };
-    assert!(Registry { get: &get, sleep: &|_| {} }.fetch("u").is_err());
+    assert!(Registry { get: &get, sleep: &|_| {}, elapsed: &|| Duration::ZERO }.fetch("u").is_err());
     assert_eq!(calls.get(), 1);
   }
 
@@ -224,10 +227,15 @@ pub mod tests {
   fn confirm_gives_up_after_its_budget() {
     let sha = Sha256Hex::of_bytes(b"crate");
     let expected = Expected { name: "fraktor-config", version: "0.1.0", sha256: &sha };
-    let slept = Cell::new(Duration::ZERO);
-    let get = |_: &str| Ok((404, Vec::new()));
-    let registry = Registry { get: &get, sleep: &|pause| slept.set(slept.get() + pause) };
+    let clock = Cell::new(Duration::ZERO);
+    let pass = |time: Duration| clock.set(clock.get() + time);
+    let slow_get = |_: &str| {
+      pass(Duration::from_secs(20));
+      Ok((404, Vec::new()))
+    };
+    let registry = Registry { get: &slow_get, sleep: &pass, elapsed: &|| clock.get() };
     assert!(registry.confirm(expected, Duration::from_secs(100)).is_err());
-    assert!(slept.get() <= Duration::from_secs(100) && slept.get() >= Duration::from_secs(60));
+    // Three checks of 40 seconds each, with pauses of 5 and 10 seconds between them.
+    assert_eq!(clock.get(), Duration::from_secs(135));
   }
 }

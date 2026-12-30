@@ -95,7 +95,7 @@ impl Release {
         let authorization = format!("Authorization: Bearer {}", pull_token(repository)?);
         let manifest_url = format!("{REGISTRY}/v2/{repository}/manifests/sha256:{manifest_digest}");
         let accept = format!("Accept: {MANIFEST_TYPE}");
-        let manifest = http::get(&manifest_url, &[&authorization, &accept], None)?;
+        let manifest = http::get(&manifest_url, &[&authorization, &accept])?;
         if manifest.status != 200 {
           fail!("{manifest_url}: HTTP status {}", manifest.status);
         }
@@ -145,7 +145,7 @@ fn pull_token(repository: &str) -> Result<String> {
     token: String,
   }
   let url = format!("{REGISTRY}/token?service=ghcr.io&scope=repository:{repository}:pull");
-  let response = http::get(&url, &[], None)?;
+  let response = http::get(&url, &[])?;
   match serde_json::from_slice::<Token>(&response.body) {
     | Ok(Token { token }) if response.status == 200 && !token.is_empty() => Ok(token),
     | _ => Err(Error::new(format!("{url}: no pull token (HTTP status {})", response.status))),

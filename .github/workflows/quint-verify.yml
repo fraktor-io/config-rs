@@ -41,7 +41,8 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-      - run: npm ci
+      # No install script of a dependency runs. The patch for Quint is applied explicitly instead.
+      - run: npm ci --ignore-scripts && ./node_modules/.bin/patch-package
       - uses: ./.github/actions/quint-evaluator
         with:
           token: ${{ github.token }}

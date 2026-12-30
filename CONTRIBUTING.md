@@ -67,9 +67,9 @@ If you change how includes, substitutions, or layers behave, change the Quint sp
 
 The pure decisions are in `fraktor-config-domain`. The `Lean Verify` workflow translates that crate to Lean and checks the proofs against the result, so you do not need Lean for a change that keeps the proofs valid.
 
-If the workflow warns that the committed Lean is stale, download the `regenerated-lean` artifact and commit the regenerated files. Do not use `sorry`, `admit`, or `axiom` in a proof. `makers lean-isolation` rejects them.
+If the workflow warns that the committed Lean is stale, download and extract its `regenerated-lean` artifact, run `cargo xtask lean-verify sync-generated --out-dir <directory>` with the directory that holds `gen_*`, and commit the changes. Do not use `sorry`, `admit`, or `axiom` in a proof. `makers lean-isolation` rejects them.
 
-To check proofs locally on Linux, export the `AENEAS_*` values of [`lean-verify.yml`](.github/workflows/lean-verify.yml), and run the `cargo xtask lean-verify` commands of that workflow in the same order.
+To check proofs locally on Linux, install [elan](https://github.com/leanprover/elan) and put `~/.elan/bin` on your `PATH`. Then export the `AENEAS_*` values of [`lean-verify.yml`](.github/workflows/lean-verify.yml), and run the `cargo xtask lean-verify` and `lake` commands of that workflow in the same order.
 
 ## Commits and pull requests
 

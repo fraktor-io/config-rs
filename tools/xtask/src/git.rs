@@ -4,6 +4,7 @@
 
 use std::{
   collections::BTreeMap,
+  io::ErrorKind,
   path::{Path, PathBuf},
   process::Command,
 };
@@ -37,11 +38,14 @@ impl Git {
   /// Every file that is tracked, or that is untracked and not ignored. Paths that no longer exist are left out.
   pub fn present_files(&self) -> Result<Vec<String>> {
     let listed = self.text(&["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
-    let mut files: Vec<String> = listed
-      .split('\0')
-      .filter(|path| !path.is_empty() && self.root.join(path).symlink_metadata().is_ok())
-      .map(str::to_owned)
-      .collect();
+    let mut files = Vec::new();
+    for path in listed.split('\0').filter(|path| !path.is_empty()) {
+      match self.root.join(path).symlink_metadata() {
+        | Ok(_) => files.push(path.to_owned()),
+        | Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {},
+        | Err(error) => return Err(Error::at_path(Path::new(path), error)),
+      }
+    }
     files.sort();
     files.dedup();
     Ok(files)

@@ -124,8 +124,11 @@ pub fn lean_code(source: &str) -> String {
       Some(block_comment_end(text, at, "/-", "-/"))
     } else if starts_with(text, at, "--") {
       Some(line_end(text, at))
-    } else if text[at] == '"' && !(at > 0 && text[at - 1] == '\'') {
+    } else if text[at] == '"' {
       Some(string_end(text, at))
+    } else if text[at] == '\'' && !(at > 0 && (is_word(text[at - 1]) || text[at - 1] == '\'')) {
+      // After a letter, the quote belongs to a name such as `h'`.
+      char_literal_end(text, at)
     } else {
       None
     }
@@ -210,6 +213,14 @@ mod tests {
     let code =
       "#[cfg(test)]\n#[path = \"x\"]\nmod tests;\nuse a;\n#[cfg(test)]\nmod t { fn f() { std::x(); } }\nstd::y();\n";
     assert_eq!(lines_with_word(&without_test_items(code), "std"), [7]);
+  }
+
+  #[test]
+  fn a_lean_quote_literal_does_not_open_a_string() {
+    for literal in ["'\"'", "'\\\"'"] {
+      let code = lean_code(&format!("def q := {literal}\ntheorem h' : True := by sorry -- h''\n"));
+      assert_eq!(lines_with_word(&code, "sorry"), [2], "{literal}");
+    }
   }
 
   #[test]

@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// Words that let a file compile without a proof.
-const FORBIDDEN: [&str; 3] = ["sorry", "admit", "axiom"];
+const FORBIDDEN: [&str; 4] = ["sorry", "sorryAx", "admit", "axiom"];
 
 pub fn check(root: &Path) -> Result<()> {
   let targets = Target::load_all(root)?;
@@ -127,6 +127,7 @@ mod tests {
         Some("theorem a : 1 = 2 := by\n  sorry\n"),
         "Funs.lean:2: `sorry`",
       ),
+      ("sorry-ax", "tools/lean/product/ConfigA/Funs.lean", Some("def a := sorryAx False\n"), "Funs.lean:1: `sorryAx`"),
       ("axiom", "tools/lean/product/ConfigA/Funs.lean", Some("private axiom a : 1 = 2\n"), "Funs.lean:1: `axiom`"),
       ("target", "tools/lean/product/ConfigB.lean", Some("\n"), "targets/ConfigB.json is missing"),
     ];
