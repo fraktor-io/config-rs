@@ -6,7 +6,7 @@
 - **No external dependencies.** The published crates depend only on each other.
 - **Checked by models and proofs.** [Quint](https://quint-lang.org/) models are replayed against the Rust code, and the core decisions are proved in [Lean 4](https://lean-lang.org/).
 
-All five crates are on [crates.io](https://crates.io/crates/fraktor-config) at `0.1.0`. [Releasing](docs/guides/releasing.md) describes how a new version is published.
+All five crates are on [crates.io](https://crates.io/crates/fraktor-config) at `0.2.0`. [Releasing](docs/guides/releasing.md) describes how a new version is published.
 
 ## Crates
 
@@ -24,8 +24,8 @@ Most applications need only `fraktor-config` and the `Config` type of `fraktor-c
 
 ```toml
 [dependencies]
-fraktor-config = "0.1"
-fraktor-config-kernel = "0.1"
+fraktor-config = "0.2"
+fraktor-config-kernel = "0.2"
 ```
 
 ```rust
@@ -50,8 +50,8 @@ Turn off the default features of `fraktor-config`. The other crates in the examp
 
 ```toml
 [dependencies]
-fraktor-config = { version = "0.1", default-features = false }
-fraktor-config-kernel = "0.1"
+fraktor-config = { version = "0.2", default-features = false }
+fraktor-config-kernel = "0.2"
 ```
 
 `ConfigFactory::layer` then takes a `Config` that the application has already parsed, as in the quickstart. `ConfigFactory::load` needs `std`, because it reads files. To support includes on another platform, implement the traits of `fraktor-config-port`.
