@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: Apache-2.0
+# Fuzz targets for the configuration kernel, which reads untrusted text.
+# A standalone workspace: libfuzzer-sys and the nightly toolchain never enter
+# the root workspace or its Cargo.lock. Run a target from the repository root:
+#   cargo +nightly fuzz run config_parse -- -max_total_time=60 -max_len=4096
+[package]
+name = "fraktor-config-fuzz"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+fraktor-config-domain = { path = "../crates/config/domain" }
+fraktor-config-kernel = { path = "../crates/config/kernel" }
+fraktor-config-port = { path = "../crates/config/port" }
+
+[workspace]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "config_parse"
+path = "fuzz_targets/config_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_resolve"
+path = "fuzz_targets/config_resolve.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_include"
+path = "fuzz_targets/config_include.rs"
+test = false
+doc = false
+bench = false
