@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+name: config-rs CodeQL config
+
+# Rust test and fuzz sources are not shipped code. `build-mode: none` analyzes
+# them together with the library sources, and the cleartext-logging query can
+# then report test values that reach assertion and panic messages. Production
+# code stays analyzed.
+paths-ignore:
+  - '**/*_test.rs'
+  - '**/tests/**/*.rs'
+  - 'fuzz/**/*.rs'

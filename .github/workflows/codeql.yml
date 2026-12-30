@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: Apache-2.0
+name: CodeQL
+
+# A push to main starts no analysis; main is analysed on the schedules below.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.github/workflows/codeql.yml'
+      - '.github/codeql/**'
+      - '**/codeql*.yml'
+      - '**/codeql*.yaml'
+      - '**/*.ql'
+      - '**/*.qls'
+      - '**/*.rs'
+      - '**/*.inc'
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - '**/rust-toolchain*'
+      - '**/.cargo/**'
+      - '**/rustfmt.toml'
+      - 'deny.toml'
+      - '.github/workflows/**'
+      - '.github/actions/**'
+  schedule:
+    - cron: '29 5 * * 1'
+    - cron: '11 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# The runs of one PR share a group, and a push cancels the run of the head it
+# replaces; the cancelled checks stay on that older head. A re-run keeps the
+# head of its first attempt, so it takes a group of its own and never cancels
+# the run of the current head. A reopen keeps the head, so it
+# waits instead of cancelling. Runs on main never cancel: a cancelled analysis
+# uploads a failed result and marks the language as unsuccessful on main. A
+# scheduled or manual run on main waits in its ref's group.
+concurrency:
+  group: >-
+    ${{ github.run_attempt != '1' && format('codeql-rerun-{0}', github.run_id)
+      || github.event_name == 'push' && format('codeql-push-{0}', github.sha)
+      || format('codeql-{0}', github.event.pull_request.number || github.ref) }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+
+jobs:
+  select:
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      languages: ${{ steps.paths.outputs.all == 'false' && steps.paths.outputs.changes || '' }}
+    steps:
+      # Compare the event's merge commit with its base parent, even on reruns.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: paths
+        with:
+          token: ''
+          filters: |
+            all:
+              - '.github/workflows/codeql.yml'
+              - '.github/codeql/**'
+              - '**/codeql*.yml'
+              - '**/codeql*.yaml'
+              - '**/*.ql'
+              - '**/*.qls'
+            rust:
+              - '**/*.rs'
+              - '**/*.inc'
+              - '**/Cargo.toml'
+              - '**/Cargo.lock'
+              - '**/rust-toolchain*'
+              - '**/.cargo/**'
+              - '**/rustfmt.toml'
+              - 'deny.toml'
+            actions:
+              - '.github/workflows/**'
+              - '.github/actions/**'
+
+  analyze:
+    needs: select
+    # Only an explicit empty selection skips a Ready PR. Missing output runs all languages.
+    if: >-
+      ${{ !cancelled() && (github.event_name != 'pull_request' ||
+        (github.event.pull_request.draft == false && needs.select.outputs.languages != '[]')) }}
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: >-
+          ${{ fromJSON(needs.select.outputs.languages || '["rust","actions"]') }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          config-file: ./.github/codeql/codeql-config.yml
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: "/language:${{ matrix.language }}"
