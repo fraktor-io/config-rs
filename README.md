@@ -24,8 +24,8 @@ Most applications need only `fraktor-config` and the `Config` type of `fraktor-c
 
 ```toml
 [dependencies]
-fraktor-config = { git = "https://github.com/fraktor-io/config-rs" }
-fraktor-config-kernel = { git = "https://github.com/fraktor-io/config-rs" }
+fraktor-config = "0.1"
+fraktor-config-kernel = "0.1"
 ```
 
 ```rust
@@ -50,8 +50,8 @@ Turn off the default features of `fraktor-config`. The other crates in the examp
 
 ```toml
 [dependencies]
-fraktor-config = { git = "https://github.com/fraktor-io/config-rs", default-features = false }
-fraktor-config-kernel = { git = "https://github.com/fraktor-io/config-rs" }
+fraktor-config = { version = "0.1", default-features = false }
+fraktor-config-kernel = "0.1"
 ```
 
 `ConfigFactory::layer` then takes a `Config` that the application has already parsed, as in the quickstart. `ConfigFactory::load` needs `std`, because it reads files. To support includes on another platform, implement the traits of `fraktor-config-port`.
