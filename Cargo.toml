@@ -23,9 +23,15 @@ fraktor-config-port = { version = "0.2.0", path = "crates/config/port" }
 fraktor-config-kernel = { version = "0.2.0", path = "crates/config/kernel" }
 fraktor-config-adaptor-std = { version = "0.2.0", path = "crates/config/adaptor-std" }
 
+# From 1.100 on, Cargo turns `unused_crate_dependencies` into this lint, which only warns by default.
+[workspace.lints.cargo]
+unused_dependencies = "deny"
+
 [workspace.lints.rust]
 dropping_copy_types = "deny"
 missing_docs = "deny"
+unused_crate_dependencies = "deny"
+unused_results = "deny"
 
 [workspace.lints.rustdoc]
 broken_intra_doc_links = "deny"
@@ -41,12 +47,14 @@ eq_op = "deny"
 from_over_into = "deny"
 if_same_then_else = "deny"
 implicit_clone = "deny"
+large_enum_variant = "deny"
 len_without_is_empty = "deny"
 manual_assert = "deny"
 manual_let_else = "deny"
 manual_map = "deny"
 manual_ok_or = "deny"
 manual_strip = "deny"
+map_unwrap_or = "deny"
 match_like_matches_macro = "deny"
 missing_errors_doc = "deny"
 missing_panics_doc = "deny"
@@ -54,15 +62,19 @@ missing_safety_doc = "deny"
 naive_bytecount = "deny"
 needless_bool = "deny"
 needless_borrow = "deny"
+needless_collect = "deny"
 no_effect = "deny"
+option_map_or_none = "deny"
 print_stdout = "deny"
 redundant_clone = "deny"
 redundant_field_names = "deny"
 redundant_pattern = "deny"
 redundant_static_lifetimes = "deny"
+result_map_or_into_option = "deny"
 todo = "deny"
 trivially_copy_pass_by_ref = "deny"
 unimplemented = "deny"
+unnecessary_map_or = "deny"
 unnecessary_struct_initialization = "deny"
 unnecessary_to_owned = "deny"
 unnecessary_wraps = "deny"

@@ -123,7 +123,7 @@ mod tests {
   fn a_library_without_no_std_is_reported() {
     let mut sources = no_std_roots();
     sources[1].text = format!("{LICENSE_HEADER}\n// #![no_std]\n");
-    sources.pop();
+    let _ = sources.pop();
     let found = violations(&sources);
     assert_eq!(found.len(), 2, "{found:?}");
   }

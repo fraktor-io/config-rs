@@ -43,11 +43,12 @@ impl IncludeStatement {
   /// Reads the statement whose `include` keyword comes next.
   pub(crate) fn read(tokenizer: &mut Tokenizer<'_>) -> Result<Self, ConfigError> {
     let line = tokenizer.line();
-    tokenizer.take("include")?;
-    tokenizer.peek_byte_after_ws()?;
+    let taken = tokenizer.take("include")?;
+    debug_assert!(taken, "the caller has seen the keyword");
+    let _ = tokenizer.peek_byte_after_ws()?;
     let required = tokenizer.take("required(")?;
     if required {
-      tokenizer.peek_byte_after_ws()?;
+      let _ = tokenizer.peek_byte_after_ws()?;
     }
     let (resource, name) = read_resource(tokenizer)?;
     if required {
@@ -93,7 +94,7 @@ fn next_kind(tokenizer: &mut Tokenizer<'_>) -> Result<TokenKind, ConfigError> {
 }
 
 fn close_parenthesis(tokenizer: &mut Tokenizer<'_>) -> Result<(), ConfigError> {
-  tokenizer.peek_byte_after_ws()?;
+  let _ = tokenizer.peek_byte_after_ws()?;
   if tokenizer.take(")")? {
     Ok(())
   } else {

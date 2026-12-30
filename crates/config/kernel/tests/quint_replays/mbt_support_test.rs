@@ -133,7 +133,7 @@ pub(crate) fn field_str_map(obj: &ConfigValue, key: &str) -> BTreeMap<String, St
     let (ConfigValue::String(k, _), ConfigValue::String(v, _)) = (&kv[0], &kv[1]) else {
       panic!("expected string pair in `#map`");
     };
-    out.insert(k.clone(), v.clone());
+    let _ = out.insert(k.clone(), v.clone());
   }
   out
 }

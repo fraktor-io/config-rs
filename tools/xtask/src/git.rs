@@ -27,7 +27,7 @@ impl Git {
 
   fn command(&self, args: &[&str]) -> Command {
     let mut command = Command::new("git");
-    command.arg("-C").arg(&self.root).args(["-c", "core.quotepath=false"]).args(args);
+    let _ = command.arg("-C").arg(&self.root).args(["-c", "core.quotepath=false"]).args(args);
     command
   }
 
@@ -74,7 +74,7 @@ impl Git {
   }
 
   pub fn is_ancestor(&self, commit: &str, of: &str) -> Result<bool> {
-    self.commit(of)?;
+    let _ = self.commit(of)?;
     process::succeeds(&mut self.command(&["merge-base", "--is-ancestor", commit, of]))
   }
 
@@ -110,10 +110,10 @@ impl RemoteTags {
       let name = reference.trim().trim_start_matches("refs/tags/");
       match name.strip_suffix("^{}") {
         | Some(peeled) => {
-          tags.insert(peeled.to_owned(), sha.to_owned());
+          let _ = tags.insert(peeled.to_owned(), sha.to_owned());
         },
         | None => {
-          tags.entry(name.to_owned()).or_insert_with(|| sha.to_owned());
+          let _ = tags.entry(name.to_owned()).or_insert_with(|| sha.to_owned());
         },
       }
     }

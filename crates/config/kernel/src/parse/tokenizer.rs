@@ -99,7 +99,7 @@ impl<'a> Tokenizer<'a> {
 
   /// Skips whitespace on the current line and returns `true` when another value follows on it.
   pub(crate) fn value_continues(&mut self) -> Result<bool, ConfigError> {
-    self.skip_ws_and_comments(false)?;
+    let _ = self.skip_ws_and_comments(false)?;
     Ok(
       !self.is_json()
         && !matches!(self.input.as_bytes().get(self.pos), None | Some(b'\n' | b',' | b'}' | b']' | b':' | b'=')),
@@ -113,7 +113,7 @@ impl<'a> Tokenizer<'a> {
   }
 
   pub(crate) fn peek_byte_after_ws(&mut self) -> Result<Option<(u8, usize)>, ConfigError> {
-    self.skip_ws_and_comments(true)?;
+    let _ = self.skip_ws_and_comments(true)?;
     Ok(self.input.as_bytes().get(self.pos).copied().map(|b| (b, self.line)))
   }
 
@@ -210,7 +210,7 @@ impl<'a> Tokenizer<'a> {
   }
 
   pub(crate) fn next_token(&mut self) -> Result<Token, ConfigError> {
-    self.skip_ws_and_comments(true)?;
+    let _ = self.skip_ws_and_comments(true)?;
     self.token_start = self.pos;
     if self.pos >= self.input.len() {
       return Ok(Token { kind: TokenKind::Eof, line: self.line });

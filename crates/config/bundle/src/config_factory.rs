@@ -143,7 +143,7 @@ impl ConfigFactory {
     };
     let references = self.merge_references()?;
     // Only a check. The substitutions of the references read `upper` first, as config v1.4.9 has it (README.md:273-285).
-    resolve(&references, ResolveOptions::new())?;
+    let _ = resolve(&references, ResolveOptions::new())?;
     resolve(&upper.with_fallback(&references), options)
   }
 

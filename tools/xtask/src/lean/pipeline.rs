@@ -24,7 +24,7 @@ fn absolute(path: &Path) -> Result<PathBuf> {
 /// the one behind the published build.
 fn lake(root: &Path, args: &[&str]) -> Command {
   let mut command = Command::new("lake");
-  command.current_dir(root.join(LEAN_DIR)).env_remove("CI").args(args);
+  let _ = command.current_dir(root.join(LEAN_DIR)).env_remove("CI").args(args);
   command
 }
 
@@ -78,7 +78,7 @@ pub fn diff(root: &Path, out_dir: &Path, diff_file: Option<&Path>) -> Result<()>
       let (committed, generated) = (root.join(&file.committed), generated_dir.join(&file.generated));
       if files::read(&committed)? != files::read(&generated)? {
         let mut command = Command::new("git");
-        command.args(["diff", "--no-index", "--no-color", "--"]).args([&committed, &generated]);
+        let _ = command.args(["diff", "--no-index", "--no-color", "--"]).args([&committed, &generated]);
         difference.push_str(&process::capture_combined(&mut command)?.1);
         stale.push(format!("{} is stale", file.committed));
       }

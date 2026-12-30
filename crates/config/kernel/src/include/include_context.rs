@@ -112,7 +112,7 @@ impl<'a> IncludeContext<'a> {
   pub(crate) fn close(&mut self) {
     let left = self.budget.leave();
     debug_assert!(left.is_ok());
-    self.open.pop();
+    let _ = self.open.pop();
   }
 
   fn visit(&mut self, name: &str, origin: &Origin) -> Result<(), ConfigError> {

@@ -149,7 +149,7 @@ fn release_gate_command(root: &Path, command: &str, rest: &[String]) -> Result<(
     | "verify-release" => {
       let args = Args::flags(rest, &["tag", "sha", "main-ref"])?;
       let (tag, sha) = (args.required("tag")?, args.required("sha")?);
-      release_gate::verify_release(&Git::new(root), tag, sha, args.optional("main-ref").unwrap_or(MAIN_REF))?;
+      let _ = release_gate::verify_release(&Git::new(root), tag, sha, args.optional("main-ref").unwrap_or(MAIN_REF))?;
       println!("{tag} matches the workspace and the lockfiles at {sha}");
     },
     | "latest-tag" => {
@@ -160,7 +160,7 @@ fn release_gate_command(root: &Path, command: &str, rest: &[String]) -> Result<(
         | None => None,
       };
       let mut stdin = String::new();
-      std::io::stdin().read_to_string(&mut stdin).map_err(|error| Error::new(format!("stdin: {error}")))?;
+      let _ = std::io::stdin().read_to_string(&mut stdin).map_err(|error| Error::new(format!("stdin: {error}")))?;
       let is_earlier = |tag: &&str| limit.is_none_or(|limit| Version::from_tag(tag.trim()).is_some_and(|v| v < limit));
       if let Some(version) = latest_stable(stdin.lines().filter(is_earlier)) {
         println!("{}", version.tag());
@@ -234,7 +234,7 @@ fn crates_io_command(root: &Path, command: &str, rest: &[String]) -> Result<()> 
     | "confirm" => {
       let args = Args::flags(rest, &["crate", "version", "sha256"])?;
       let (name, version) = (args.required("crate")?, args.required("version")?);
-      version.parse::<Version>()?;
+      let _: Version = version.parse()?;
       let sha256 = args.required("sha256")?.parse()?;
       registry.confirm(Expected { name, version, sha256: &sha256 }, Duration::ZERO)?;
     },
@@ -248,7 +248,7 @@ fn crates_io_command(root: &Path, command: &str, rest: &[String]) -> Result<()> 
 }
 
 fn quint_command(root: &Path, command: &str, rest: &[String]) -> Result<()> {
-  Args::flags(rest, &[])?;
+  let _ = Args::flags(rest, &[])?;
   match command {
     | "typecheck" => quint::typecheck(root),
     | "mbt-replays-check" => quint::check_registrations(root),

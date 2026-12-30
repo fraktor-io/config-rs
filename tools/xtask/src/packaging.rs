@@ -157,7 +157,7 @@ mod tests {
     metadata.packages[0].dependencies =
       vec![dependency("serde", None), dependency("fraktor-actor", Some("/x")), dependency("fraktor-config-port", None)];
     fs::remove_file(dir.join("fraktor-config-domain/NOTICE")).unwrap();
-    metadata.packages.pop();
+    let _ = metadata.packages.pop();
     let found = violations(&metadata, "0.1.0".parse().unwrap());
     assert_eq!(found.len(), 5, "{found:?}");
     fs::remove_dir_all(dir).unwrap();

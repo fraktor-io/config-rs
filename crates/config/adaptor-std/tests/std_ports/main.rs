@@ -270,7 +270,7 @@ fn with_environment(test: &str, variables: &[(impl AsRef<OsStr>, impl AsRef<OsSt
     return body();
   }
   let mut child = Command::new(env::current_exe().expect("the path of this test"));
-  child
+  let _ = child
     .args(["--exact", test, "--nocapture"])
     .env(CHILD, "1")
     .envs(variables.iter().map(|(name, value)| (name, value)));

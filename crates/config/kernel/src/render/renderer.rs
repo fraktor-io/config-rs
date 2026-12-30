@@ -124,7 +124,7 @@ impl Renderer {
   fn write_field(&mut self, key: &str, value: &ConfigValue, first: &mut bool) {
     self.field.push(key.to_string());
     self.write_layers(key, value, first);
-    self.field.pop();
+    let _ = self.field.pop();
   }
 
   /// Writes the key once for each layer that waits for resolution, the one that wins last.

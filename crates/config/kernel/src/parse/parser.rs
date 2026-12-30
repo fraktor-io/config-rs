@@ -253,7 +253,7 @@ impl HoconParser<'_, '_, '_> {
       | None if !braced && allow_end => return self.close_top(self.tokenizer.line()),
       | None => return Err(self.err(self.tokenizer.line(), "unexpected end of input before '}'")),
       | Some((b'}', line)) if braced && allow_end => {
-        self.tokenizer.consume_punct(b'}')?;
+        let _ = self.tokenizer.consume_punct(b'}')?;
         return self.close_top(line);
       },
       | Some((b'}', line)) if !braced => return Err(self.err(line, "unexpected '}' in unbraced root object")),
@@ -328,7 +328,7 @@ impl HoconParser<'_, '_, '_> {
     }
     match FieldSeparator::classify_key_value_separator(b) {
       | FieldSeparator::KeyValue => {
-        self.tokenizer.consume_punct(b)?;
+        let _ = self.tokenizer.consume_punct(b)?;
         Ok(false)
       },
       | FieldSeparator::ImpliedBrace => Ok(false),
@@ -339,7 +339,7 @@ impl HoconParser<'_, '_, '_> {
   fn step_array_value(&mut self) -> Result<State, ConfigError> {
     match self.tokenizer.peek_byte_after_ws()? {
       | Some((b']', line)) => {
-        self.tokenizer.consume_punct(b']')?;
+        let _ = self.tokenizer.consume_punct(b']')?;
         self.close_top(line)
       },
       | None => Err(self.err(self.tokenizer.line(), "unexpected end of input before ']'")),
@@ -399,11 +399,11 @@ impl HoconParser<'_, '_, '_> {
         Err(self.err(line, "unexpected '}' in unbraced root object"))
       },
       | (Some(Frame::Object { braced: true, .. }), Some((b'}', line))) => {
-        self.tokenizer.consume_punct(b'}')?;
+        let _ = self.tokenizer.consume_punct(b'}')?;
         self.close_top(line)
       },
       | (Some(Frame::Array { .. }), Some((b']', line))) => {
-        self.tokenizer.consume_punct(b']')?;
+        let _ = self.tokenizer.consume_punct(b']')?;
         self.close_top(line)
       },
       | (Some(Frame::Object { braced: true, .. }), None) => {
@@ -625,7 +625,7 @@ fn insert_path_value(
   let mut cur = value;
   for seg in segs[1..].iter().rev() {
     let mut map = BTreeMap::new();
-    map.insert(seg.clone(), cur);
+    let _ = map.insert(seg.clone(), cur);
     cur = ParsedValue::Object(ParsedObject { entries: map, origin: origin.clone(), replaced: false });
   }
   merge_entry(entries, segs[0].clone(), cur);
@@ -645,31 +645,31 @@ fn try_merge_pair(
       | Some(existing) => ParsedValue::Scalar(delay_merge(materialize_value(incoming), materialize_value(existing))),
       | None => incoming,
     };
-    entries.insert(key, combined);
+    let _ = entries.insert(key, combined);
     return None;
   }
   let ParsedValue::Object(mut inc_obj) = incoming else {
-    entries.insert(key, incoming);
+    let _ = entries.insert(key, incoming);
     return None;
   };
   match entries.remove(&key) {
     | None => {
-      entries.insert(key, ParsedValue::Object(inc_obj));
+      let _ = entries.insert(key, ParsedValue::Object(inc_obj));
       None
     },
     | Some(ParsedValue::Object(ext_obj)) if !inc_obj.replaced => Some((key, ext_obj, inc_obj)),
     | Some(ParsedValue::Object(_)) => {
-      entries.insert(key, ParsedValue::Object(inc_obj));
+      let _ = entries.insert(key, ParsedValue::Object(inc_obj));
       None
     },
     | Some(existing @ ParsedValue::Scalar(ConfigValue::Unresolved(_))) if !inc_obj.replaced => {
       let combined = delay_merge(materialize_value(ParsedValue::Object(inc_obj)), materialize_value(existing));
-      entries.insert(key, ParsedValue::Scalar(combined));
+      let _ = entries.insert(key, ParsedValue::Scalar(combined));
       None
     },
     | Some(_) => {
       inc_obj.replaced = true;
-      entries.insert(key, ParsedValue::Object(inc_obj));
+      let _ = entries.insert(key, ParsedValue::Object(inc_obj));
       None
     },
   }
@@ -677,7 +677,7 @@ fn try_merge_pair(
 
 fn merge_entry(entries: &mut BTreeMap<String, ParsedValue>, key: String, incoming: ParsedValue) {
   if let Some((k, existing, incoming_obj)) = try_merge_pair(entries, key, incoming) {
-    entries.insert(k, ParsedValue::Object(merge_objects_iter(existing, incoming_obj)));
+    let _ = entries.insert(k, ParsedValue::Object(merge_objects_iter(existing, incoming_obj)));
   }
 }
 
@@ -702,7 +702,7 @@ fn merge_objects_iter(existing: ParsedObject, incoming: ParsedObject) -> ParsedO
         return merged;
       };
       if let Some(pk) = parent.pending_key.take() {
-        parent.entries.insert(pk, ParsedValue::Object(merged));
+        let _ = parent.entries.insert(pk, ParsedValue::Object(merged));
       }
       continue;
     };
@@ -749,7 +749,7 @@ fn attach_materialized(frame: &mut MaterializeFrame, value: ConfigValue) {
   match frame {
     | MaterializeFrame::Object { out, pending_key, .. } => {
       if let Some(k) = pending_key.take() {
-        out.insert(k, value);
+        let _ = out.insert(k, value);
       }
     },
     | MaterializeFrame::List { out, .. } => out.push(value),

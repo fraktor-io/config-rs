@@ -194,7 +194,7 @@ fn the_resolver_is_asked_for_nested_includes_as_well() {
     ("site/web.conf", "port = 80"),
     ("site/db/main.conf", "include \"../web.conf\""),
   ]);
-  documents.json("include \"site/all\"\ninclude file(\"absent\")");
+  let _ = documents.json("include \"site/all\"\ninclude file(\"absent\")");
   let basename = (SourceSyntax::Json, Some(SourceSyntax::Conf));
   let exact = (SourceSyntax::Conf, None);
   assert_eq!(
@@ -284,7 +284,7 @@ fn a_path_that_leaves_the_base_root_is_refused_unless_the_policy_allows_it() {
   ]);
   let anywhere = IncludeOptions::new().with_path_policy(IncludePathPolicy::AllowOutsideRoot);
   assert_eq!(documents.json("include \"sub/up\""), r#"{"port":83}"#);
-  documents.requests.take();
+  documents.requests.borrow_mut().clear();
   for (root, origin, verdict, json) in [
     ("include \"/etc/web\"", "root.conf", PathVerdict::Absolute, r#"{"port":81}"#),
     ("include required(file(\"/etc/web\"))", "root.conf", PathVerdict::Absolute, r#"{"port":81}"#),
@@ -300,7 +300,7 @@ fn a_path_that_leaves_the_base_root_is_refused_unless_the_policy_allows_it() {
     }
     assert!(documents.requests.take().iter().all(|request| request.target().starts_with("sub/f")), "{root}");
     assert_eq!(documents.load_with(root, anywhere).map(|config| config.to_string()), Ok(json.into()), "{root}");
-    documents.requests.take();
+    documents.requests.borrow_mut().clear();
   }
   for root in ["include \"\"", "include \"a\\u0000b\""] {
     for options in [IncludeOptions::new(), anywhere] {

@@ -84,7 +84,8 @@ impl ReleaseSource {
 
   fn cargo(&self, command: &str, name: &str) -> Command {
     let mut cargo = Command::new("cargo");
-    cargo.args([command, "--no-verify", "--locked", "--manifest-path"]).arg(&self.manifest_path).args(["-p", name]);
+    let _ =
+      cargo.args([command, "--no-verify", "--locked", "--manifest-path"]).arg(&self.manifest_path).args(["-p", name]);
     cargo
   }
 
@@ -145,7 +146,7 @@ mod tests {
       if refuse == Some(name) {
         fail!("upload refused");
       }
-      served.borrow_mut().insert(name.to_owned(), manifest.crates[name].clone());
+      let _ = served.borrow_mut().insert(name.to_owned(), manifest.crates[name].clone());
       Ok(())
     };
     let result = run(&manifest, &Registry { get: &get, sleep: &|_| {}, elapsed: &|| Duration::ZERO }, &upload);

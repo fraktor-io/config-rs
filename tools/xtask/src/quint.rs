@@ -148,7 +148,7 @@ pub fn check_registrations(root: &Path) -> Result<()> {
   for replay in &replays {
     let found = replay_violations(root, &specs, replay)?;
     violations.extend(found.into_iter().map(|what| format!("{REPLAYS_DIR}/{}.json: {what}", replay.name)));
-    replayed.insert(replay.spec.as_str());
+    let _ = replayed.insert(replay.spec.as_str());
   }
   for spec in specs.iter().filter(|spec| !replayed.contains(spec.as_str())) {
     violations.push(format!("{spec}: no test in {REPLAYS_DIR}/ replays it"));

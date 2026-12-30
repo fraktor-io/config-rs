@@ -93,7 +93,7 @@ fn replay_walk(trace: &ConfigValue, seen: &mut BTreeSet<String>) -> Result<(), M
         }
       }
     }
-    seen.insert(document);
+    let _ = seen.insert(document);
   }
   Ok(())
 }

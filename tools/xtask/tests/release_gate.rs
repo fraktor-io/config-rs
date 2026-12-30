@@ -62,8 +62,8 @@ impl Repository {
       "fuzz/Cargo.lock",
       &format!("version = 4\n\n[[package]]\nname = \"fraktor-config-domain\"\nversion = \"{version}\"\n\n[[package]]\nname = \"libc\"\nversion = \"{version}\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n"),
     );
-    repository.git(&["init", "--quiet", "--initial-branch=main"]);
-    repository.commit("feat: start");
+    let _ = repository.git(&["init", "--quiet", "--initial-branch=main"]);
+    let _ = repository.commit("feat: start");
     repository
   }
 
@@ -88,13 +88,13 @@ impl Repository {
   /// Commits everything and moves `origin/main` to the commit, as the push of a merge queue does.
   fn commit(&self, message: &str) -> String {
     let sha = self.commit_off_main(message);
-    self.git(&["update-ref", MAIN, &sha]);
+    let _ = self.git(&["update-ref", MAIN, &sha]);
     sha
   }
 
   fn commit_off_main(&self, message: &str) -> String {
-    self.git(&["add", "--all"]);
-    self.git(&["commit", "--quiet", "--allow-empty", "--message", message]);
+    let _ = self.git(&["add", "--all"]);
+    let _ = self.git(&["commit", "--quiet", "--allow-empty", "--message", message]);
     self.git(&["rev-parse", "HEAD"])
   }
 
@@ -142,9 +142,9 @@ fn a_bump_that_is_not_the_last_commit_of_a_merge_queue_batch_is_found() {
 fn every_bump_of_a_batch_is_found_in_chronological_order() {
   let repository = Repository::at_version("two-bumps", "0.1.0");
   let before = repository.head();
-  repository.commit("feat: first");
+  let _ = repository.commit("feat: first");
   let first = repository.commit_bump("0.1.1");
-  repository.commit("fix: between");
+  let _ = repository.commit("fix: between");
   let second = repository.commit_bump("0.2.0");
 
   let scan = repository.scan(&before, &second, "");
@@ -274,13 +274,13 @@ fn verify_release_ties_the_tag_to_the_commit() {
 #[test]
 fn release_notes_start_after_the_previous_stable_tag() {
   let repository = Repository::at_version("notes", "0.1.0");
-  repository.git(&["tag", "v0.1.0"]);
-  repository.commit("fix(kernel): keep the order (#2)");
-  repository.git(&["tag", "v0.2.0-rc.1"]);
-  repository.commit("feat: add a feature (#3)\n\nBREAKING CHANGE: it replaces the old one");
-  repository.commit_bump("0.2.0");
-  repository.git(&["tag", "v0.2.0"]);
-  repository.commit("feat: not in this release");
+  let _ = repository.git(&["tag", "v0.1.0"]);
+  let _ = repository.commit("fix(kernel): keep the order (#2)");
+  let _ = repository.git(&["tag", "v0.2.0-rc.1"]);
+  let _ = repository.commit("feat: add a feature (#3)\n\nBREAKING CHANGE: it replaces the old one");
+  let _ = repository.commit_bump("0.2.0");
+  let _ = repository.git(&["tag", "v0.2.0"]);
+  let _ = repository.commit("feat: not in this release");
 
   let git = Git::new(&repository.root);
   let notes = release_notes::collect(&git, "https://example.test/r", "v0.2.0").unwrap();

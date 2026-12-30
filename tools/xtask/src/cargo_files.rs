@@ -47,7 +47,7 @@ fn internal_requirements(manifest: &str) -> Result<BTreeMap<String, String>> {
     if is_library(name) {
       let version = spec.get("version").and_then(Value::as_str);
       let version = version.ok_or_else(|| Error::new(format!("{MANIFEST}: `{name}` states no version")))?;
-      found.insert(name.clone(), version.to_owned());
+      let _ = found.insert(name.clone(), version.to_owned());
     }
   }
   Ok(found)
@@ -107,7 +107,7 @@ pub fn locked_versions(lockfile: &str) -> Result<BTreeMap<String, String>> {
     let field = |name| package.get(name).and_then(Value::as_str);
     if let (Some(name), Some(version), None) = (field("name"), field("version"), field("source")) {
       if is_library(name) {
-        found.insert(name.to_owned(), version.to_owned());
+        let _ = found.insert(name.to_owned(), version.to_owned());
       }
     }
   }

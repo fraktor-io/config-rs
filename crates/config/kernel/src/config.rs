@@ -207,8 +207,8 @@ impl Config {
     let mut stack = vec![self.root.entries().iter()];
     while let Some(iter) = stack.last_mut() {
       let Some((key, value)) = iter.next() else {
-        stack.pop();
-        prefix.pop();
+        let _ = stack.pop();
+        let _ = prefix.pop();
         continue;
       };
       match value {
@@ -222,7 +222,7 @@ impl Config {
         | _ => {
           prefix.push(key.clone());
           out.push((render_path_segments(&prefix), value));
-          prefix.pop();
+          let _ = prefix.pop();
         },
       }
     }

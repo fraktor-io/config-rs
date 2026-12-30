@@ -74,7 +74,7 @@ impl Resolver<'_> {
     let is_kept = is_settled || matches!(slot, ResolvedSlot::Value(_));
     let value = WholeValue::of(slot);
     if is_kept {
-      self.whole_values.insert(visit, (concatenation.clone(), value.clone()));
+      let _ = self.whole_values.insert(visit, (concatenation.clone(), value.clone()));
     }
     Ok(value)
   }
@@ -93,7 +93,7 @@ impl Resolver<'_> {
     let definition = &layers[index];
     if matches!(definition, ConfigValue::Unresolved(Unresolved::Concatenation(..))) && value.is_resolved() {
       let visit = self.intern(field, Some((field.len(), layers.len() - index)));
-      self.whole_values.entry(visit).or_insert_with(|| (definition.clone(), WholeValue::Has(value.clone())));
+      let _ = self.whole_values.entry(visit).or_insert_with(|| (definition.clone(), WholeValue::Has(value.clone())));
     }
   }
 
