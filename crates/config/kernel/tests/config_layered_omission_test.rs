@@ -6,25 +6,15 @@
 //! open when a field without a value hides the variable of its name. The expected values were observed on the published
 //! `com.typesafe:config:1.4.9`, except where a test says otherwise.
 
+mod support;
+
 use fraktor_config_kernel::{include::IncludeOptions, resolve::ResolveOptions, value::Origin, Config, ConfigError};
-use fraktor_config_port::{
-  ConfigSource, EnvError, EnvProvider, IncludeError, IncludeOutcome, IncludeRequest, IncludeResolver, SourceSyntax,
-};
+use fraktor_config_port::{ConfigSource, IncludeError, IncludeOutcome, IncludeRequest, IncludeResolver, SourceSyntax};
 
-/// The paths that have a variable. Its value is the path in capitals and without dots, as `GC` for `g.c`.
-const VARIABLES: [&str; 6] = ["g.c", "g.d", "g.e.c", "p.d", "p.x", "p.q.x"];
+use support::{assert_outcomes, NamedAfterPaths};
 
-struct NamedAfterPaths;
-
-impl EnvProvider for NamedAfterPaths {
-  fn get(&self, name: &str) -> Result<Option<String>, EnvError> {
-    Ok(VARIABLES.contains(&name).then(|| name.replace('.', "").to_uppercase()))
-  }
-
-  fn names_with_prefix(&self, prefix: &str) -> Result<Vec<String>, EnvError> {
-    Ok(VARIABLES.iter().filter(|name| name.starts_with(prefix)).map(|name| (*name).to_owned()).collect())
-  }
-}
+/// The environment has a variable for each of these paths.
+const VARIABLES: NamedAfterPaths = NamedAfterPaths(&["g.c", "g.d", "g.e.c", "p.d", "p.x", "p.q.x"]);
 
 fn outcome(result: Result<Config, ConfigError>) -> String {
   match result {
@@ -40,21 +30,11 @@ fn with_env(hocon: &str) -> String {
 }
 
 fn resolve_with_env(hocon: &str, options: ResolveOptions) -> String {
-  outcome(Config::parse_str(hocon).and_then(|config| config.resolve_with_env(options, &NamedAfterPaths)))
+  outcome(Config::parse_str(hocon).and_then(|config| config.resolve_with_env(options, &VARIABLES)))
 }
 
 fn without_env(hocon: &str) -> String {
   outcome(Config::parse_str(hocon).and_then(|config| config.resolve_with(ResolveOptions::default())))
-}
-
-fn assert_outcomes(resolve: fn(&str) -> String, rows: &[(&str, &str)]) {
-  let different: Vec<_> = rows
-    .iter()
-    .map(|(hocon, expected)| (hocon, expected, resolve(hocon)))
-    .filter(|(_, expected, actual)| actual != *expected)
-    .map(|(hocon, expected, actual)| format!("{hocon}\n  expected {expected}\n  actual   {actual}"))
-    .collect();
-  assert!(different.is_empty(), "{}", different.join("\n"));
 }
 
 #[test]
@@ -230,7 +210,7 @@ fn a_cycle_that_only_a_search_of_the_layers_meets_is_not_the_one_of_the_referenc
   let root = "a = ${?a}, a { include \"f\" }, a.d = ${?unset}, d = 1";
   let config =
     Config::parse_source(&ConfigSource::new("root", SourceSyntax::Conf, root), &ReadsD, IncludeOptions::default());
-  let resolved = config.and_then(|config| config.resolve_with_env(ResolveOptions::default(), &NamedAfterPaths));
+  let resolved = config.and_then(|config| config.resolve_with_env(ResolveOptions::default(), &VARIABLES));
   assert_eq!(outcome(resolved), r#"{"a":{"c":1},"d":1}"#);
   assert_outcomes(with_env, &[("h = ${?h}, g = ${?h}, g.c = ${?g.d}, g.d = ${?unset}", r#"{"g":{"c":"GD"}}"#)]);
 }

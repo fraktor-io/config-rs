@@ -6,28 +6,19 @@
 //! open which reference of a cycle that is. The expected values were observed on the published
 //! `com.typesafe:config:1.4.9`.
 
+mod support;
+
 use fraktor_config_kernel::{include::IncludeOptions, resolve::ResolveOptions, Config, ConfigError};
-use fraktor_config_port::{
-  ConfigSource, EnvError, EnvProvider, IncludeError, IncludeOutcome, IncludeRequest, IncludeResolver, SourceSyntax,
-};
+use fraktor_config_port::{ConfigSource, IncludeError, IncludeOutcome, IncludeRequest, IncludeResolver, SourceSyntax};
+
+use support::{assert_outcomes, NamedAfterPaths};
 
 /// The documents of `layered_cycles.txt`. A line that starts with `=` has the value of those below it.
 const GENERATED: &str = include_str!("layered_cycles.txt");
 
-/// The paths that have a variable. Its value is the path in capitals and without dots, as `GC` for `g.c`.
-const VARIABLES: [&str; 11] = ["a.x", "b.x", "c.x", "g.c", "g.d", "h.c", "h.d", "h.x", "p.x", "p.y", "p.q.x"];
-
-struct NamedAfterPaths;
-
-impl EnvProvider for NamedAfterPaths {
-  fn get(&self, name: &str) -> Result<Option<String>, EnvError> {
-    Ok(VARIABLES.contains(&name).then(|| name.replace('.', "").to_uppercase()))
-  }
-
-  fn names_with_prefix(&self, prefix: &str) -> Result<Vec<String>, EnvError> {
-    Ok(VARIABLES.iter().filter(|name| name.starts_with(prefix)).map(|name| (*name).to_owned()).collect())
-  }
-}
+/// The environment has a variable for each of these paths.
+const VARIABLES: NamedAfterPaths =
+  NamedAfterPaths(&["a.x", "b.x", "c.x", "g.c", "g.d", "h.c", "h.d", "h.x", "p.x", "p.y", "p.q.x"]);
 
 fn outcome(result: Result<Config, ConfigError>) -> String {
   match result {
@@ -39,21 +30,11 @@ fn outcome(result: Result<Config, ConfigError>) -> String {
 
 fn with_env(hocon: &str) -> String {
   let config = Config::parse_str(hocon);
-  outcome(config.and_then(|config| config.resolve_with_env(ResolveOptions::default(), &NamedAfterPaths)))
+  outcome(config.and_then(|config| config.resolve_with_env(ResolveOptions::default(), &VARIABLES)))
 }
 
 fn without_env(hocon: &str) -> String {
   outcome(Config::parse_str(hocon).and_then(|config| config.resolve_with(ResolveOptions::default())))
-}
-
-fn assert_outcomes<'a>(resolve: fn(&str) -> String, rows: impl IntoIterator<Item = (&'a str, &'a str)>) {
-  let different: Vec<_> = rows
-    .into_iter()
-    .map(|(hocon, expected)| (hocon, expected, resolve(hocon)))
-    .filter(|(_, expected, actual)| actual != expected)
-    .map(|(hocon, expected, actual)| format!("{hocon}\n  expected {expected}\n  actual   {actual}"))
-    .collect();
-  assert!(different.is_empty(), "{}", different.join("\n"));
 }
 
 #[test]
@@ -67,7 +48,7 @@ fn the_generated_documents_have_the_values_of_the_jar() {
     }
   }
   assert_eq!(rows.len(), 95);
-  assert_outcomes(with_env, rows);
+  assert_outcomes(with_env, &rows);
 }
 
 /// `${?h}` leads to `${g.c}`, which looks back below its layer. One layer there has nothing below itself, and the cycle
@@ -78,7 +59,7 @@ fn a_required_reference_reads_the_variable_below_a_stack_of_layers() {
   let unresolved = "unresolved";
   assert_outcomes(
     with_env,
-    [
+    &[
       ("g.c = ${?m}, m = ${g.c}", unresolved),
       ("g.c = ${?u}, g.c = ${?m}, m = ${g.c}", unresolved),
       ("g.c = ${?g.c}, g.c = ${?m}, m = ${g.c}", unresolved),
@@ -99,7 +80,7 @@ fn a_required_reference_reads_the_variable_below_a_stack_of_layers() {
 fn a_reference_to_the_object_around_an_entry_keeps_its_cycle_closed() {
   assert_outcomes(
     with_env,
-    [
+    &[
       ("g.c = ${g.c}, g.c = ${?g.d}, g.d = ${?g}", r#"{"g":{"c":"GC"}}"#),
       ("g.c = ${g.c}, g.c = ${?g.d}, g.d = ${?g.c}", "unresolved"),
       ("g.c = ${g.c}, g.c = ${?g.d}, g.d = ${?g}, g.d = ${?g}", "unresolved"),
@@ -124,8 +105,8 @@ fn a_path_that_leads_back_to_its_own_entry_closes_the_cycle() {
     ("a.x = ${?b.x}, b.x = 1, b = ${?a} {y = 1}", r#"{"a":{"x":1},"b":{"x":1,"y":1}}"#),
     ("a.x = ${?b.x}, b.x = [1], b = ${?a}, b.x = ${?u} [2]", r#"{"a":{"x":[2]},"b":{"x":[2]}}"#),
   ];
-  assert_outcomes(with_env, rows);
-  assert_outcomes(without_env, rows);
+  assert_outcomes(with_env, &rows);
+  assert_outcomes(without_env, &rows);
 }
 
 /// `${?p.q}` reads the object `p.q` while `p.y` still hides its variable. The layer that writes `p.q` keeps that value.
@@ -133,7 +114,7 @@ fn a_path_that_leads_back_to_its_own_entry_closes_the_cycle() {
 fn an_object_that_a_reference_has_read_keeps_its_value_in_the_stack() {
   assert_outcomes(
     with_env,
-    [
+    &[
       ("p = ${?u}, p.q.x = ${?p.y}, p.y = ${?u}, p = ${?p.q}", r#"{"p":{"q":{}}}"#),
       ("p = ${?u}, p.q.x = ${?p.y}, p.y = ${?u}", r#"{"p":{"q":{"x":"PY"}}}"#),
       ("p.q.x = ${?p.y}, p.y = 1, p = ${?p.q}", r#"{"p":{"q":{"x":1},"x":1,"y":1}}"#),
