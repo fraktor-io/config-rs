@@ -115,6 +115,24 @@ fn a_path_that_leads_back_to_its_own_entry_closes_the_cycle() {
   assert_outcomes(without_env, &rows);
 }
 
+/// A cycle through an object does not take away what the layers have that are left to read. The rows are the shortest
+/// documents of their kind.
+#[test]
+fn a_cycle_through_an_object_leaves_the_values_that_can_still_be_read() {
+  let rows = [
+    // `p.x` is missing only while `p.q.x` is evaluated.
+    ("b.x = 3, b = ${?p.q}, p.x = ${?b.x}, p.q.x = ${?p.x}", r#"{"b":{"x":3},"p":{"q":{},"x":3}}"#),
+    // `p.q` refers to the object around it.
+    ("p.q.x = 1, p.q = ${p}, p.x = ${p.q.x}", r#"{"p":{"q":{"q":{"x":1},"x":1},"x":1}}"#),
+    ("c.x = ${p}, p.q.x = 1, p.q = ${?c}, p.q.x = 1", r#"{"c":{"x":{"q":{"x":1}}},"p":{"q":{"x":1}}}"#),
+    ("p.q.x = 1, p.q.x = ${?p}, p.q.x = ${?p.q}", r#"{"p":{"q":{"x":{"q":{"x":1},"x":{"q":{"x":1}}}}}}"#),
+    // The entry is a concatenation, and its own reference closes the cycle.
+    ("c.x = ${?p.z} {y = 1}, a = ${c}, p = ${a.x}", r#"{"a":{"x":{"y":1}},"c":{"x":{"y":1}},"p":{"y":1}}"#),
+  ];
+  assert_outcomes(with_env, &rows);
+  assert_outcomes(without_env, &rows);
+}
+
 /// `${?p.q}` reads the object `p.q` while `p.y` still hides its variable. The layer that writes `p.q` keeps that value.
 #[test]
 fn an_object_that_a_reference_has_read_keeps_its_value_in_the_stack() {

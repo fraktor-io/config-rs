@@ -27,7 +27,10 @@ use fraktor_config_domain::{
 };
 use fraktor_config_port::EnvProvider;
 
-use self::{lookup::Lookup, whole_value::WholeValue};
+use self::{
+  lookup::{Lookup, LowerLayers},
+  whole_value::WholeValue,
+};
 use crate::{
   config_error::ConfigError,
   resolve::{
@@ -524,8 +527,10 @@ impl Resolver<'_> {
       }
     }
     let around = self.visit_around(target_path.segments());
+    // An optional reference is missing when the layers that are left belong to another entry of the target.
+    let reads_lower = place.is_some() || narrowed.is_some_and(|place| !optional || self.is_layer_of_reader(place));
     if let Some(slot) = self.end_back_reference(
-      BackReference::to_whole_value(optional, around.is_some(), place.is_some()),
+      BackReference::to_whole_value(optional, around.is_some(), reads_lower),
       reference,
       around,
     )? {
@@ -537,8 +542,7 @@ impl Resolver<'_> {
       | Lookup::Missing => None,
       | end @ (Lookup::ClosesCycle | Lookup::LeadsBack { .. }) => {
         let around = match end {
-          // The field itself has a value from here, so it stays open what later readers get.
-          | Lookup::LeadsBack { place, is_entry } if !(is_entry && optional) => Some(place),
+          | Lookup::LeadsBack { place, entry } if !optional || self.stays_open(place, entry) => Some(place),
           | _ => None,
         };
         let end = BackReference::behind(optional, false);
@@ -611,6 +615,19 @@ impl Resolver<'_> {
       },
       | Err(err) => Err(err),
     }
+  }
+
+  /// Whether a later reader may still find what an optional reference lacks here that leads back to the field at `place`.
+  /// With an environment, the first reader settles the path to an entry, unless a lower layer has a value there.
+  fn stays_open(&self, place: usize, entry: Option<LowerLayers>) -> bool {
+    let is_own_entry = place + 1 == self.visit_stack.len();
+    entry.is_none_or(|lower| !is_own_entry && (self.env.is_none() || lower == LowerLayers::HaveValue))
+  }
+
+  /// Whether the layer at `place` belongs to the field whose reference is being evaluated, or to an entry of that field.
+  fn is_layer_of_reader(&self, place: usize) -> bool {
+    let reader = self.visit_stack.as_slice().last();
+    reader.is_some_and(|&id| self.active_layers[place].field.starts_with(self.id_paths[id as usize].segments()))
   }
 
   /// Whether the field at `path`, or one inside it, is being evaluated.
