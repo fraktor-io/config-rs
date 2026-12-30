@@ -37,29 +37,31 @@ pub struct Origin {
   line: usize,
   /// Breaks ties in field visitation order within one line. Origin identity remains source and line.
   offset: usize,
+  /// Whether a lookup made the reference with this origin, so that no document has it.
+  is_derived: bool,
 }
 
 impl Origin {
   /// Creates an origin with description and 1-based line number (`0` when unspecified).
   pub fn new(description: &str, line: usize) -> Self {
-    Self { source: Arc::new(OriginSource::Named(description.to_string())), line, offset: 0 }
+    Self { source: Arc::new(OriginSource::Named(description.to_string())), line, offset: 0, is_derived: false }
   }
 
   /// Creates the origin of a file, which its path describes.
   pub fn from_file(path: &str) -> Self {
-    Self { source: Arc::new(OriginSource::File(path.to_string())), line: 0, offset: 0 }
+    Self { source: Arc::new(OriginSource::File(path.to_string())), line: 0, offset: 0, is_derived: false }
   }
 
   /// Creates the origin of a named resource, together with the URL that it was read from.
   pub fn from_resource(name: &str, url: Option<&str>) -> Self {
     let description = url.map_or_else(|| name.to_string(), |url| format!("{name} @ {url}"));
     let source = OriginSource::Resource { description, name: name.to_string(), url: url.map(String::from) };
-    Self { source: Arc::new(source), line: 0, offset: 0 }
+    Self { source: Arc::new(source), line: 0, offset: 0, is_derived: false }
   }
 
   /// Creates the origin of a document at a URL.
   pub fn from_url(url: &str) -> Self {
-    Self { source: Arc::new(OriginSource::Url(url.to_string())), line: 0, offset: 0 }
+    Self { source: Arc::new(OriginSource::Url(url.to_string())), line: 0, offset: 0, is_derived: false }
   }
 
   /// Creates the origin of a value taken from an environment variable.
@@ -71,7 +73,7 @@ impl Origin {
   }
 
   pub(crate) fn from_env(description: String) -> Self {
-    Self { source: Arc::new(OriginSource::EnvVariables(description)), line: 0, offset: 0 }
+    Self { source: Arc::new(OriginSource::EnvVariables(description)), line: 0, offset: 0, is_derived: false }
   }
 
   /// Returns the origin of a merge, which lists the origins of `winner` and then those of `fallback`, each once.
@@ -87,7 +89,7 @@ impl Origin {
     }
     let names: Vec<String> = origins.iter().map(ToString::to_string).collect();
     let description = format!("merge of {}", names.join(","));
-    Self { source: Arc::new(OriginSource::Merged { description, origins }), line: 0, offset: 0 }
+    Self { source: Arc::new(OriginSource::Merged { description, origins }), line: 0, offset: 0, is_derived: false }
   }
 
   fn merged_sources(&self) -> &[Self] {
@@ -154,6 +156,20 @@ impl Origin {
   pub(crate) fn at_offset(mut self, offset: usize) -> Self {
     self.offset = offset;
     self
+  }
+
+  /// The origin of a reference that a lookup made out of the value with this origin.
+  pub(crate) fn derived(&self) -> Self {
+    Self { is_derived: true, ..self.clone() }
+  }
+
+  pub(crate) fn is_derived(&self) -> bool {
+    self.is_derived
+  }
+
+  /// Whether both origins name the same place of the same line.
+  pub(crate) fn is_same_place(&self, other: &Self) -> bool {
+    self == other && self.offset == other.offset
   }
 
   pub(crate) fn offset(&self) -> usize {

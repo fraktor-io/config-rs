@@ -66,14 +66,25 @@ impl Resolver<'_> {
   pub(super) fn entry_below(&mut self, place: usize, field: &[String]) -> Vec<ConfigValue> {
     let layer = &self.active_layers[place];
     let (depth, below) = (layer.field.len(), layer.below.clone());
-    let has_failed = self.has_failed;
+    let (has_failed, required_cycle) = (self.has_failed, self.required_cycle.take());
     let outcome = self.in_walk(|resolver| resolver.extract_from_layers(&below, field, depth, &mut Vec::new()));
     self.has_failed = has_failed;
+    self.required_cycle = required_cycle;
     match outcome {
       | Ok(ExtractOutcome::Found(ConfigValue::Unresolved(Unresolved::DelayedMerge(layers, _)), _)) => layers,
       | Ok(ExtractOutcome::Found(only, _)) => vec![only],
       | _ => Vec::new(),
     }
+  }
+
+  /// Whether `layers`, which stand at the first `depth` segments of `path`, have nothing there. A failure shows once they
+  /// are evaluated themselves.
+  pub(super) fn is_missing_in_layers(&mut self, layers: &[ConfigValue], path: &[String], depth: usize) -> bool {
+    let (has_failed, required_cycle) = (self.has_failed, self.required_cycle.take());
+    let outcome = self.in_walk(|resolver| resolver.extract_from_layers(layers, path, depth, &mut Vec::new()));
+    self.has_failed = has_failed;
+    self.required_cycle = required_cycle;
+    matches!(outcome, Ok(ExtractOutcome::MissingInObject))
   }
 
   /// What a reference reads that looks back from the layer at `place`: the lower layers of the field, and below
@@ -250,6 +261,14 @@ impl Resolver<'_> {
       | EnvLookup::Name => env_value(env, path),
       | EnvLookup::List => env_list(env, path.last(), || self.consume_budget(0, 1)),
     }
+  }
+
+  /// Whether the field at `path` has more than two layers, and one below the highest that is being evaluated refers to the
+  /// field itself. With an environment, that layer has the variable of the field.
+  pub(super) fn has_own_reference_below(&self, path: &ConfigPath) -> bool {
+    let highest = self.active_layers.iter().find(|layer| layer.field == path.segments());
+    self.env.is_some()
+      && highest.is_some_and(|layer| layer.stack_height > 2 && layer.below.iter().any(|below| refers_to(below, path)))
   }
 
   /// The place on the visit stack of a field around `path` that is a reference.
@@ -552,7 +571,7 @@ impl Resolver<'_> {
       include_keys: 0,
       optional,
       list_suffix: false,
-      origin: value.origin().clone(),
+      origin: value.origin().derived(),
     }))
   }
 
@@ -606,6 +625,10 @@ impl Resolver<'_> {
       },
     }
   }
+}
+
+fn refers_to(value: &ConfigValue, path: &ConfigPath) -> bool {
+  matches!(value, ConfigValue::Unresolved(Unresolved::Substitution { path: target, .. }) if target == path)
 }
 
 fn build_seen_cycle_chain(seen: &[Link], repeated: &Link) -> Vec<String> {

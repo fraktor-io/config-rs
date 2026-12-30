@@ -13,7 +13,7 @@ use fraktor_config_domain::{
 use super::Resolver;
 use crate::{
   resolve::{remembered::Remembered, resolved_slot::ResolvedSlot},
-  value::{ConfigPath, ConfigValue},
+  value::{ConfigPath, ConfigValue, Unresolved},
 };
 
 impl Resolver<'_> {
@@ -78,12 +78,83 @@ impl Resolver<'_> {
     if self.env.is_none() {
       return false;
     }
-    let is_gone = self.is_gone(path);
+    let is_gone = self.is_gone(path) || self.is_lost_above(path);
     let passes_over = self.omissions.passes_over(is_gone, self.settled.get(path).copied());
     if self.omissions.is_shared() {
-      self.settled.entry(path.clone()).or_insert(passes_over);
+      if !self.settled.contains_key(path) {
+        self.settled.insert(path.clone(), passes_over);
+        if !passes_over {
+          self.note_cycle(path);
+        }
+      } else if !self.is_evaluated_inside(path) {
+        self.stacks.iter_mut().for_each(|stack| stack.cycled.retain(|cycled| cycled != path));
+      }
     }
     passes_over
+  }
+
+  /// Whether a field inside the one at `path` is being evaluated.
+  fn is_evaluated_below(&self, path: &[String]) -> bool {
+    let mut visits = self.visit_stack.as_slice().iter().filter_map(|&id| self.id_paths.get(id as usize));
+    visits.any(|visit| visit.len() > path.len() && visit.segments().starts_with(path))
+  }
+
+  /// Begins the first of `layers` in the innermost merge stack.
+  pub(super) fn enter_stack_layer(&mut self, layers: &[ConfigValue]) {
+    if let Some(stack) = self.stacks.last_mut().filter(|stack| !stack.lost.is_empty()) {
+      stack.remaining = layers.to_vec();
+    }
+  }
+
+  /// Ends that layer, which is written as `definition` and has given `value`.
+  pub(super) fn leave_stack_layer(&mut self, definition: &ConfigValue, value: &ConfigValue) {
+    let (Some(stack), ConfigValue::Object(resolved)) = (self.stacks.last_mut(), value) else {
+      return;
+    };
+    let is_empty = match definition {
+      | ConfigValue::Object(object) => {
+        stack.lose_entries(object, resolved);
+        object.is_empty()
+      },
+      | _ => resolved.is_empty(),
+    };
+    stack.has_merged |= stack.has_object_above && !is_empty;
+    stack.has_object_above = true;
+  }
+
+  /// Whether a higher layer of a merge stack around `path` has lost it, and no layer from the current one on has it.
+  fn is_lost_above(&mut self, path: &ConfigPath) -> bool {
+    let segments = path.segments();
+    let stack = self.stacks.iter().rev().find(|stack| stack.lost.contains(segments));
+    let Some((depth, layers)) = stack.map(|stack| (stack.field.len(), stack.remaining.clone())) else {
+      return false;
+    };
+    if replace(&mut self.is_probing, true) {
+      return false;
+    }
+    let is_missing = self.is_missing_in_layers(&layers, segments, depth);
+    self.is_probing = false;
+    is_missing
+  }
+
+  /// Notes that the entry at `path` is read while it is evaluated itself, in the only object of its merge stack so far.
+  fn note_cycle(&mut self, path: &ConfigPath) {
+    if !self.followed.is_empty() || !self.is_evaluated_inside(path) {
+      return;
+    }
+    if let Some(stack) = self.stacks.iter_mut().rev().find(|stack| stack.is_around(path.segments())) {
+      stack.cycled.push(path.clone());
+    }
+  }
+
+  /// Ends the innermost merge stack. A cycle settles an entry for the readers after it only when objects have merged.
+  pub(super) fn leave_stack(&mut self) {
+    let Some(stack) = self.stacks.pop().filter(|stack| !stack.has_merged) else {
+      return;
+    };
+    for path in stack.cycled {
+      self.settled.remove(&path);
+    }
   }
 
   /// Whether the resolved object around `path` lacks it. Only told with an environment.
@@ -108,16 +179,26 @@ impl Resolver<'_> {
   }
 
   /// Whether an object around `path` has replaced a value of another kind. Only told with an environment.
-  pub(super) fn is_in_replacing_object(&self, path: &[String]) -> bool {
+  pub(super) fn is_in_replacing_object(&mut self, path: &[String]) -> bool {
     if self.env.is_none() {
       return false;
     }
     let mut object = self.root;
     let mut has_replaced = false;
-    for key in path {
+    for (index, key) in path.iter().enumerate() {
       has_replaced |= object.value_kind() == ValueKind::ClosedObject;
       match object.get(key) {
         | Some(ConfigValue::Object(child)) => object = child,
+        | Some(ConfigValue::Unresolved(Unresolved::DelayedMerge(..))) if index + 1 < path.len() => {
+          let field = &path[..=index];
+          if !has_replaced && !self.replacing.contains(field) {
+            if self.followed.is_empty() && !self.is_evaluated_below(path) {
+              self.unsure_objects.insert(field.to_vec());
+            }
+            return false;
+          }
+          return true;
+        },
         | value => return has_replaced && value.is_some(),
       }
     }

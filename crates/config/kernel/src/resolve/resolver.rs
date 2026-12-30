@@ -30,7 +30,10 @@ use fraktor_config_port::EnvProvider;
 use self::{lookup::Lookup, whole_value::WholeValue};
 use crate::{
   config_error::ConfigError,
-  resolve::{active_layer::ActiveLayer, remembered::Remembered, resolved_slot::ResolvedSlot, ResolveOptions},
+  resolve::{
+    active_layer::ActiveLayer, remembered::Remembered, resolved_slot::ResolvedSlot, stack_progress::StackProgress,
+    ResolveOptions,
+  },
   value::{indexed_values, ConcatPart, ConfigObject, ConfigPath, ConfigValue, Origin, Unresolved},
 };
 
@@ -108,6 +111,10 @@ pub(crate) fn resolve_object(
     private_omissions: 0,
     exposures: 0,
     active_layers: Vec::new(),
+    stacks: Vec::new(),
+    replacing: BTreeSet::new(),
+    unsure_objects: BTreeSet::new(),
+    is_probing: false,
     walks: Vec::new(),
     walk_cut: CycleCut::new(),
     entered: Vec::new(),
@@ -117,7 +124,9 @@ pub(crate) fn resolve_object(
     reference_visits: ReferenceVisits::new(),
     cycle_cut: CycleCut::new(),
     cut_links: 0,
+    followed: Vec::new(),
     has_failed: false,
+    required_cycle: None,
   };
   let mut prefix = Vec::new();
   resolver.resolve_entries(root, &mut prefix, true)
@@ -145,6 +154,14 @@ struct Resolver<'a> {
   /// Grows whenever a variable may have become visible.
   exposures: u64,
   active_layers: Vec<ActiveLayer>,
+  /// The merge stacks that are being evaluated, the outermost first. Only filled with an environment.
+  stacks: Vec<StackProgress>,
+  /// The fields with an object that has replaced a value which only a reference has.
+  replacing: BTreeSet<Vec<String>>,
+  /// The fields that were taken for no such field before their merge stack was read to its end.
+  unsure_objects: BTreeSet<Vec<String>>,
+  /// Whether the layers below a lost entry are being searched for it.
+  is_probing: bool,
   /// The lookups that are under way, the outermost first.
   walks: Vec<PathWalk>,
   /// The layers of the outermost lookup from which it looked back. What it found above one of them holds only there.
@@ -164,22 +181,23 @@ struct Resolver<'a> {
   cycle_cut: CycleCut,
   /// How many links were read as missing because they were being followed already.
   cut_links: u64,
+  /// The origins of the references on the way to the value being read, the outermost first.
+  followed: Vec<Origin>,
   /// Whether a required reference to an object that is being resolved has failed ([`BackReference::Fails`]).
   has_failed: bool,
+  /// How a required reference fails that has closed a cycle. The optional references of the cycle do not take that back.
+  required_cycle: Option<ConfigError>,
 }
 
 impl Resolver<'_> {
+  /// Resolves the entries in the order of [`FieldOrder`], because the first one decides how a cycle through several ends.
   fn resolve_entries(
     &mut self,
     obj: &ConfigObject,
     prefix: &mut Vec<String>,
     use_memo: bool,
   ) -> Result<ConfigObject, ConfigError> {
-    let entries = obj.entries().iter();
-    if self.env.is_none() {
-      return self.resolve_in_order(obj, entries, prefix, use_memo);
-    }
-    let mut ordered: Vec<_> = entries.collect();
+    let mut ordered: Vec<_> = obj.entries().iter().collect();
     let mask = FieldOrder::mask(ordered.len());
     ordered.sort_by_cached_key(|(key, value)| {
       let hash = key.encode_utf16().fold(0, FieldOrder::extend);
@@ -539,7 +557,7 @@ impl Resolver<'_> {
             self.cut(target_id);
             return self.finish_substitution(ResolvedSlot::Omitted, reference);
           }
-          return Err(ConfigError::Cycle { chain: self.build_cycle_chain(target_id) });
+          return Err(self.close_required_cycle(target_id, reference));
         },
         | Err(VisitError::DepthExceeded) => {
           return Err(ConfigError::ExpansionExceeded { limit: self.visit_stack.capacity() as u64 });
@@ -549,6 +567,7 @@ impl Resolver<'_> {
     let chain = self.chain.follow(self.active_layers.len());
     let private_before = self.private_omissions;
     let reference_visits = replace(&mut self.reference_visits, ReferenceVisits::follow(visits));
+    self.followed.push(reference.origin.clone());
     let result = self.with_omissions(self.omissions.follow(), |resolver| {
       resolver.in_chain(chain, |resolver| {
         if is_final {
@@ -558,6 +577,7 @@ impl Resolver<'_> {
         }
       })
     });
+    self.followed.pop();
     self.reference_visits = reference_visits;
     if is_entered_again {
       return match result? {
@@ -574,6 +594,9 @@ impl Resolver<'_> {
         self.finish_substitution(slot, reference)
       },
       | Err(ConfigError::Cycle { chain }) if optional && self.is_omitted_in(&chain) => {
+        if let Some(failure) = self.required_cycle.take() {
+          return Err(failure);
+        }
         self.finish_substitution(ResolvedSlot::Omitted, reference)
       },
       | Err(err) => Err(err),
@@ -676,7 +699,7 @@ impl Resolver<'_> {
     if closes_cycle {
       let is_apart = self.leads_back_to_apart(reference.target());
       match CycleEnd::decide(reference.optional, self.options.allow_unresolved(), is_apart) {
-        | CycleEnd::Fails => return Err(ConfigError::Cycle { chain: self.build_cycle_chain(target_id) }),
+        | CycleEnd::Fails => return Err(self.close_required_cycle(target_id, reference)),
         | CycleEnd::Omitted => {
           self.cut(target_id);
           if reference.optional {
@@ -689,6 +712,22 @@ impl Resolver<'_> {
     }
     // The lookup already tried the environment with the active layer in scope.
     self.finish_copy(ResolvedSlot::Omitted, CopiedReading::of_reference(reference.optional), reference)
+  }
+
+  /// Ends the resolve at a required `reference` that leads back to `target_id`. An optional reference may still take that
+  /// back when no document has the reference, when it is read once more below its own layer, or when a variable of the
+  /// environment can stand in for the field.
+  fn close_required_cycle(&mut self, target_id: u32, reference: Reference<'_>) -> ConfigError {
+    let is_followed = self.followed.iter().any(|origin| origin.is_same_place(reference.origin));
+    if !self.options.allow_unresolved()
+      && !reference.origin.is_derived()
+      && !is_followed
+      && !self.has_own_reference_below(reference.target())
+      && !self.is_in_replacing_object(reference.target().segments())
+    {
+      self.required_cycle = Some(unresolved_error(reference));
+    }
+    ConfigError::Cycle { chain: self.build_cycle_chain(target_id) }
   }
 
   /// Whether a reference to `path` reads the layers below a value that stands apart from its merge stack.
@@ -882,6 +921,30 @@ impl Resolver<'_> {
     layers: &[ConfigValue],
     origin: &Origin,
   ) -> Result<ResolvedSlot, ConfigError> {
+    if self.env.is_none() {
+      return self.eval_layers(current_path, layers, origin);
+    }
+    let budget = self.budget;
+    self.stacks.push(StackProgress::new(current_path.segments()));
+    let result = self.eval_layers(current_path, layers, origin);
+    self.leave_stack();
+    let has_replaced =
+      matches!(&result, Ok(ResolvedSlot::Value(value)) if value.value_kind() == ValueKind::ClosedObject);
+    let was_unsure = self.unsure_objects.remove(current_path.segments());
+    // The entries were read before the value below the object was known. What they have cost does not count twice.
+    if has_replaced && was_unsure && self.replacing.insert(current_path.segments().to_vec()) {
+      self.budget = budget;
+      return self.eval_delayed_merge(current_path, layers, origin);
+    }
+    result
+  }
+
+  fn eval_layers(
+    &mut self,
+    current_path: &ConfigPath,
+    layers: &[ConfigValue],
+    origin: &Origin,
+  ) -> Result<ResolvedSlot, ConfigError> {
     let mut winner: Option<ConfigValue> = None;
     for (index, layer) in layers.iter().enumerate() {
       let visible = match (&winner, layer) {
@@ -890,6 +953,7 @@ impl Resolver<'_> {
         },
         | _ => Cow::Borrowed(layer),
       };
+      self.enter_stack_layer(&layers[index..]);
       let slot = match self.known_layer(current_path, layers, index) {
         | Some(known) => ResolvedSlot::Value(known),
         | None => self.with_omissions(self.omissions.enter_layer(), |resolver| {
@@ -902,6 +966,7 @@ impl Resolver<'_> {
         continue;
       };
       self.know_layer(current_path, layers, index, &value);
+      self.leave_stack_layer(&visible, &value);
       if matches!(value, ConfigValue::Unresolved(_)) {
         let mut kept: Vec<ConfigValue> = winner.into_iter().collect();
         kept.push(value);

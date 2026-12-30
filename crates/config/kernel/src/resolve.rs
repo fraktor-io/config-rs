@@ -9,6 +9,7 @@ mod remembered;
 mod resolve_options;
 mod resolved_slot;
 pub(crate) mod resolver;
+mod stack_progress;
 
 pub(crate) use force_overrides::force_overrides;
 pub use resolve_options::ResolveOptions;
