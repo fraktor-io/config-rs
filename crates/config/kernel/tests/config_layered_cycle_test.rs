@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Cycles that end in the merge stack of an entry, where the variable of the entry may answer (#3).
+//!
+//! `HOCON.md:839-853` makes a reference missing that neither lazy evaluation nor looking back can resolve, and leaves
+//! open which reference of a cycle that is. The expected values were observed on the published
+//! `com.typesafe:config:1.4.9`.
+
+mod support;
+
+use fraktor_config_kernel::{include::IncludeOptions, resolve::ResolveOptions, Config, ConfigError};
+use fraktor_config_port::{ConfigSource, IncludeError, IncludeOutcome, IncludeRequest, IncludeResolver, SourceSyntax};
+
+use support::{assert_outcomes, NamedAfterPaths};
+
+/// The documents of `layered_cycles.txt`. A line that starts with `=` has the value of those below it.
+const GENERATED: &str = include_str!("layered_cycles.txt");
+
+/// The environment has a variable for each of these paths.
+const VARIABLES: NamedAfterPaths =
+  NamedAfterPaths(&["a.x", "b.x", "c.x", "g.c", "g.d", "h.c", "h.d", "h.x", "p.x", "p.y", "p.q.x"]);
+
+fn outcome(result: Result<Config, ConfigError>) -> String {
+  match result {
+    | Ok(config) => config.to_string(),
+    | Err(ConfigError::UnresolvedSubstitution { .. } | ConfigError::Cycle { .. }) => "unresolved".to_owned(),
+    | Err(error) => error.to_string(),
+  }
+}
+
+fn with_env(hocon: &str) -> String {
+  let config = Config::parse_str(hocon);
+  outcome(config.and_then(|config| config.resolve_with_env(ResolveOptions::default(), &VARIABLES)))
+}
+
+fn without_env(hocon: &str) -> String {
+  outcome(Config::parse_str(hocon).and_then(|config| config.resolve_with(ResolveOptions::default())))
+}
+
+#[test]
+fn the_generated_documents_have_the_values_of_the_jar() {
+  let mut rows = Vec::new();
+  let mut expected = "";
+  for line in GENERATED.lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
+    match line.strip_prefix("= ") {
+      | Some(value) => expected = value,
+      | None => rows.push((line, expected)),
+    }
+  }
+  assert_eq!(rows.len(), 95);
+  assert_outcomes(with_env, &rows);
+}
+
+/// `${?h}` leads to `${g.c}`, which looks back below its layer. One layer there has nothing below itself, and the cycle
+/// stays closed. Of several layers, the last one is the end of the stack, and the variable answers.
+#[test]
+fn a_required_reference_reads_the_variable_below_a_stack_of_layers() {
+  let from_variable = r#"{"g":{"c":"GC"},"m":"GC"}"#;
+  let unresolved = "unresolved";
+  assert_outcomes(
+    with_env,
+    &[
+      ("g.c = ${?m}, m = ${g.c}", unresolved),
+      ("g.c = ${?u}, g.c = ${?m}, m = ${g.c}", unresolved),
+      ("g.c = ${?g.c}, g.c = ${?m}, m = ${g.c}", unresolved),
+      ("g.c = ${?m}, g.c = ${?m}, m = ${g.c}", unresolved),
+      ("g.c = ${?m}, g.c = ${?u}, m = ${g.c}", from_variable),
+      ("g.c = ${?u}, g.c = ${?u}, g.c = ${?m}, m = ${g.c}", unresolved),
+      ("g.c = ${?u}, g.c = ${?m}, g.c = ${?u}, m = ${g.c}", unresolved),
+      ("g.c = ${?m}, g.c = ${?u}, g.c = ${?u}, m = ${g.c}", from_variable),
+      ("g.c = ${?g.c}, g.c = ${?g.c}, g.c = ${?m}, m = ${g.c}", from_variable),
+      ("g.c = ${?m}, g.c = ${?u}, g.c = ${g.c}, m = ${g.c}", from_variable),
+      ("g.c = 1, g.c = ${?m}, m = ${g.c}", r#"{"g":{"c":1},"m":1}"#),
+    ],
+  );
+}
+
+/// `${?g}` reads the object around `g.c` once more, and `g.d` is another entry of that object.
+#[test]
+fn a_reference_to_the_object_around_an_entry_keeps_its_cycle_closed() {
+  assert_outcomes(
+    with_env,
+    &[
+      ("g.c = ${g.c}, g.c = ${?g.d}, g.d = ${?g}", r#"{"g":{"c":"GC"}}"#),
+      ("g.c = ${g.c}, g.c = ${?g.d}, g.d = ${?g.c}", "unresolved"),
+      ("g.c = ${g.c}, g.c = ${?g.d}, g.d = ${?g}, g.d = ${?g}", "unresolved"),
+      ("g = {c = ${?g.d}, d = ${?g}}", r#"{"g":{}}"#),
+    ],
+  );
+}
+
+/// `b = ${?a}` gives `b.x` the entry `a.x`, so `${?b.x}` in `a.x` leads back to the field that it stands in. The layers
+/// below `b` do not answer for that field.
+#[test]
+fn a_path_that_leads_back_to_its_own_entry_closes_the_cycle() {
+  let rows = [
+    ("a.x = ${?b.x}, b.x = 1, b = ${?a}", r#"{"a":{},"b":{"x":1}}"#),
+    ("a.x = ${b.x}, b.x = 1, b = ${?a}", "unresolved"),
+    ("a.x = ${?b.x}, b = ${?a}", r#"{"a":{},"b":{}}"#),
+    ("a.x = ${b.x}, b = ${a}", "unresolved"),
+    ("a.x = ${?b.x}, b = ${a}, b = {y = 1}", r#"{"a":{},"b":{"y":1}}"#),
+    // The path goes on after `${?b.y}`, so that reference is the missing one, and a required one fails.
+    ("a.y = ${?b.x}, b = ${a}, b.x = {}, b = ${?b.y}", r#"{"a":{"y":{}},"b":{"x":{},"y":{}}}"#),
+    ("a.y = ${?b.x}, b = ${a}, b.x = {}, b = ${b.y}", "unresolved"),
+    ("a.y = ${?b.x}, b.x = ${a}, b = ${b.x}, b.x = {}, b = ${b.y}", "unresolved"),
+    // The higher layer has to be resolved first.
+    ("a.x = ${?b.x}, b.x = {y = 1}, b = ${?a}, b.x = {z = ${?u}}", r#"{"a":{},"b":{"x":{"y":1}}}"#),
+    // A concatenation has a value only as a whole.
+    ("a.x = ${?b.x}, b.x = 1, b = ${?a} {y = 1}", r#"{"a":{"x":1},"b":{"x":1,"y":1}}"#),
+    ("a.x = ${?b.x}, b.x = [1], b = ${?a}, b.x = ${?u} [2]", r#"{"a":{"x":[2]},"b":{"x":[2]}}"#),
+    // Here the concatenation is a layer of `b.x`, and the entry is no part of it.
+    ("a.x = ${?b.x}, b.x = ${?u} [2], b.x = ${?u}, b = ${?a}", r#"{"a":{},"b":{"x":[2]}}"#),
+  ];
+  assert_outcomes(with_env, &rows);
+  assert_outcomes(without_env, &rows);
+}
+
+/// A cycle through an object does not take away what the layers have that are left to read. The rows are the shortest
+/// documents of their kind.
+#[test]
+fn a_cycle_through_an_object_leaves_the_values_that_can_still_be_read() {
+  let rows = [
+    // `p.x` is missing only while `p.q.x` is evaluated.
+    ("b.x = 3, b = ${?p.q}, p.x = ${?b.x}, p.q.x = ${?p.x}", r#"{"b":{"x":3},"p":{"q":{},"x":3}}"#),
+    // `p.q` refers to the object around it.
+    ("p.q.x = 1, p.q = ${p}, p.x = ${p.q.x}", r#"{"p":{"q":{"q":{"x":1},"x":1},"x":1}}"#),
+    ("c.x = ${p}, p.q.x = 1, p.q = ${?c}, p.q.x = 1", r#"{"c":{"x":{"q":{"x":1}}},"p":{"q":{"x":1}}}"#),
+    ("p.q.x = 1, p.q.x = ${?p}, p.q.x = ${?p.q}", r#"{"p":{"q":{"x":{"q":{"x":1},"x":{"q":{"x":1}}}}}}"#),
+    // The entry is a concatenation, and its own reference closes the cycle.
+    ("c.x = ${?p.z} {y = 1}, a = ${c}, p = ${a.x}", r#"{"a":{"x":{"y":1}},"c":{"x":{"y":1}},"p":{"y":1}}"#),
+  ];
+  assert_outcomes(with_env, &rows);
+  assert_outcomes(without_env, &rows);
+}
+
+/// `${?p.q}` reads the object `p.q` while `p.y` still hides its variable. The layer that writes `p.q` keeps that value.
+#[test]
+fn an_object_that_a_reference_has_read_keeps_its_value_in_the_stack() {
+  assert_outcomes(
+    with_env,
+    &[
+      ("p = ${?u}, p.q.x = ${?p.y}, p.y = ${?u}, p = ${?p.q}", r#"{"p":{"q":{}}}"#),
+      // A higher layer has lost another entry.
+      ("p = ${?u}, p.q.x = ${?p.y}, p.y = ${?u}, p = ${?p.q}, p.z = ${?u}", r#"{"p":{"q":{}}}"#),
+      // `${?p}` evaluates the lower layers as a stack of its own.
+      ("p = ${p.q}, p.q.x = ${?p.y}, p = ${?p}, p = ${?p.q}", r#"{"p":{"q":{"x":"PY"},"x":"PY"}}"#),
+      // Without the reader, nothing is kept.
+      ("p = ${?u}, p.q.x = ${?p.y}, p.y = ${?u}", r#"{"p":{"q":{"x":"PY"}}}"#),
+      ("p.q.x = ${?p.y}, p.y = 1, p = ${?p.q}", r#"{"p":{"q":{"x":1},"x":1,"y":1}}"#),
+    ],
+  );
+}
+
+struct Includes(&'static str);
+
+impl IncludeResolver for Includes {
+  fn resolve(&self, request: &IncludeRequest) -> Result<IncludeOutcome, IncludeError> {
+    Ok(IncludeOutcome::Found(vec![ConfigSource::new(request.target(), SourceSyntax::Conf, self.0)]))
+  }
+}
+
+/// The included `${c}` looks back below its layer of `g.c`, where a stack of two is left.
+#[test]
+fn an_included_reference_that_finds_the_end_of_a_stack_goes_on_to_the_root() {
+  let root = "g { include \"f\" }, c = 1, g.c = ${?g.c}";
+  let source = ConfigSource::new("root", SourceSyntax::Conf, root);
+  let config = Config::parse_source(&source, &Includes("c = ${c}, c = ${?u}"), IncludeOptions::default());
+  let resolved = config.and_then(|config| config.resolve_with(ResolveOptions::default()));
+  assert_eq!(outcome(resolved), r#"{"c":1,"g":{"c":1}}"#);
+}

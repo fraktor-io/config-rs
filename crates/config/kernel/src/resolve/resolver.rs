@@ -27,7 +27,10 @@ use fraktor_config_domain::{
 };
 use fraktor_config_port::EnvProvider;
 
-use self::{lookup::Lookup, whole_value::WholeValue};
+use self::{
+  lookup::{Lookup, LowerLayers},
+  whole_value::WholeValue,
+};
 use crate::{
   config_error::ConfigError,
   resolve::{
@@ -249,6 +252,9 @@ impl Resolver<'_> {
   ) -> Result<ResolvedSlot, ConfigError> {
     match value {
       | ConfigValue::Object(child) => {
+        if let Some(resolved) = self.known_entry(path, child) {
+          return Ok(ResolvedSlot::Value(ConfigValue::Object(resolved)));
+        }
         let resolved_child = self.resolve_entries(child, prefix, use_memo)?;
         Ok(ResolvedSlot::Value(ConfigValue::Object(resolved_child)))
       },
@@ -400,7 +406,9 @@ impl Resolver<'_> {
     });
     self.entered.pop();
     self.carriers = around;
-    resolved.map(|entries| ResolvedSlot::Value(ConfigValue::Object(entries)))
+    let resolved = resolved?;
+    self.know_entry(current_path, obj, &resolved);
+    Ok(ResolvedSlot::Value(ConfigValue::Object(resolved)))
   }
 
   /// Runs `read` at `chain`, and goes back to the current one after it.
@@ -519,8 +527,10 @@ impl Resolver<'_> {
       }
     }
     let around = self.visit_around(target_path.segments());
+    // An optional reference is missing when the layers that are left belong to another entry of the target.
+    let reads_lower = place.is_some() || narrowed.is_some_and(|place| !optional || self.is_layer_of_reader(place));
     if let Some(slot) = self.end_back_reference(
-      BackReference::to_whole_value(optional, around.is_some(), !is_final),
+      BackReference::to_whole_value(optional, around.is_some(), reads_lower),
       reference,
       around,
     )? {
@@ -530,8 +540,11 @@ impl Resolver<'_> {
       | Lookup::Tree(value) => Some(value),
       | Lookup::Environment(value) => return self.finish_substitution(ResolvedSlot::Value(value), reference),
       | Lookup::Missing => None,
-      | end @ (Lookup::ClosesCycle | Lookup::LeadsBack(_)) => {
-        let around = if let Lookup::LeadsBack(place) = end { Some(place) } else { None };
+      | end @ (Lookup::ClosesCycle | Lookup::LeadsBack { .. }) => {
+        let around = match end {
+          | Lookup::LeadsBack { place, entry } if !optional || self.stays_open(place, entry) => Some(place),
+          | _ => None,
+        };
         let end = BackReference::behind(optional, false);
         let slot = self.end_back_reference(end, reference, around)?.unwrap_or(ResolvedSlot::Omitted);
         return self.finish_substitution(slot, reference);
@@ -604,6 +617,19 @@ impl Resolver<'_> {
     }
   }
 
+  /// Whether a later reader may still find what an optional reference lacks here that leads back to the field at `place`.
+  /// With an environment, the first reader settles the path to an entry, unless a lower layer has a value there.
+  fn stays_open(&self, place: usize, entry: Option<LowerLayers>) -> bool {
+    let is_own_entry = place + 1 == self.visit_stack.len();
+    entry.is_none_or(|lower| !is_own_entry && (self.env.is_none() || lower == LowerLayers::HaveValue))
+  }
+
+  /// Whether the layer at `place` belongs to the field whose reference is being evaluated, or to an entry of that field.
+  fn is_layer_of_reader(&self, place: usize) -> bool {
+    let reader = self.visit_stack.as_slice().last();
+    reader.is_some_and(|&id| self.active_layers[place].field.starts_with(self.id_paths[id as usize].segments()))
+  }
+
   /// Whether the field at `path`, or one inside it, is being evaluated.
   fn is_evaluated_inside(&self, path: &ConfigPath) -> bool {
     let visits = self.visit_stack.as_slice().iter();
@@ -611,16 +637,17 @@ impl Resolver<'_> {
   }
 
   /// The place on the visit stack of the first field that is inside the object at `path`, when a reference to that
-  /// object reads its final value.
+  /// object reads its final value. There is none when the innermost of these fields still looks back.
   fn visit_around(&self, path: &[String]) -> Option<usize> {
-    let visibility = self.visibility(path, self.chain.start());
-    if visibility.looks_back_from().or(visibility.active_layer_inside()).is_some() {
+    let looks_back = |path: &[String]| self.visibility(path, self.chain.start()).looks_back_from().is_some();
+    if looks_back(path) {
       return None;
     }
-    self.visit_stack.as_slice().iter().position(|&id| {
-      let visit = self.id_paths[id as usize].segments();
-      visit.len() > path.len() && visit.starts_with(path)
-    })
+    let visits = self.visit_stack.as_slice().iter().map(|&id| self.id_paths[id as usize].segments());
+    let mut inside = visits.enumerate().filter(|(_, visit)| visit.len() > path.len() && visit.starts_with(path));
+    let (place, innermost) = inside.next()?;
+    let innermost = inside.next_back().map_or(innermost, |(_, visit)| visit);
+    (!looks_back(innermost)).then_some(place)
   }
 
   /// In `a = ${b} {m = 1}`, the visit of `b.l` evaluates `a.l` as well. The two names identify the same entry
@@ -716,14 +743,13 @@ impl Resolver<'_> {
   }
 
   /// Ends the resolve at a required `reference` that leads back to `target_id`. An optional reference may still take that
-  /// back when no document has the reference, when it is read once more below its own layer, or when a variable of the
-  /// environment can stand in for the field.
+  /// back when no document has the reference, when it is read once more below its own layer, or when the field is in an
+  /// object that has replaced a value.
   fn close_required_cycle(&mut self, target_id: u32, reference: Reference<'_>) -> ConfigError {
     let is_followed = self.followed.iter().any(|origin| origin.is_same_place(reference.origin));
     if !self.options.allow_unresolved()
       && !reference.origin.is_derived()
       && !is_followed
-      && !self.has_own_reference_below(reference.target())
       && !self.is_in_replacing_object(reference.target().segments())
     {
       self.required_cycle = Some(unresolved_error(reference));
@@ -926,7 +952,7 @@ impl Resolver<'_> {
       return self.eval_layers(current_path, layers, origin);
     }
     let budget = self.budget;
-    self.stacks.push(StackProgress::new(current_path.segments()));
+    self.stacks.push(StackProgress::new(current_path.segments(), self.followed.len()));
     let result = self.eval_layers(current_path, layers, origin);
     let has_replaced = self.leave_stack();
     let was_unsure = self.unsure_objects.remove(current_path.segments());

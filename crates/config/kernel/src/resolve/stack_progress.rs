@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use alloc::{collections::BTreeSet, string::String, vec::Vec};
+use alloc::{
+  collections::{BTreeMap, BTreeSet},
+  string::String,
+  vec::Vec,
+};
 
 use crate::value::{ConfigObject, ConfigPath, ConfigValue};
 
@@ -19,10 +23,14 @@ pub(super) struct StackProgress {
   pub(super) has_replaced: bool,
   /// The entries that were read while they were evaluated themselves.
   pub(super) cycled: Vec<ConfigPath>,
+  /// How many references led to the stack.
+  pub(super) followed: usize,
+  /// The objects that references in the stack have read inside the field, as they are written and with their values.
+  pub(super) read: BTreeMap<ConfigPath, (ConfigObject, ConfigObject)>,
 }
 
 impl StackProgress {
-  pub(super) fn new(field: &[String]) -> Self {
+  pub(super) fn new(field: &[String], followed: usize) -> Self {
     Self {
       field: field.to_vec(),
       remaining: Vec::new(),
@@ -31,6 +39,8 @@ impl StackProgress {
       has_merged: false,
       has_replaced: false,
       cycled: Vec::new(),
+      followed,
+      read: BTreeMap::new(),
     }
   }
 

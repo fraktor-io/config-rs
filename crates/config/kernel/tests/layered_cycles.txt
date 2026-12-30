@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: Apache-2.0
+# The 95 generated documents of #3 that `config_layered_cycle_test.rs` resolves with its variables, each below its value.
+
+= {"g":{"c":"GC"}}
+g.c = ${g.c}, g.c = ${?g.d}, g.d = ${?g}
+g.c = ${g.c}, g.d = ${?g}, g.c = ${?g.d}
+g.d = ${?g}, g.c = ${g.c}, g.c = ${?g.d}
+
+= {"p":{"q":{}}}
+p = ${?u}, p.q.x = ${?p.y}, p.y = ${?u}, p = ${?p.q}
+p.q.x = ${?p.y}, p = ${?u}, p.y = ${?u}, p = ${?p.q}
+p.q.x = ${?p.y}, p = ${?p.q}, p.y = ${?u}, p = ${?p.q}
+
+= {"p":{"q":{},"x":"PQX"}}
+p = ${?p.q}, p.q.x = ${?p.y}, p.y = ${?u}, p = ${?p.q}
+
+= {"a":{},"b":{"x":"AX"}}
+a.x = ${?b.x}, b.x = ${a.x}, b = ${a}, b = ${a}
+a.x = ${?b.x}, b.x = ${a.x}, b = ${a}, b = ${?a}
+a.x = ${?b.x}, b.x = ${a.x}, b = ${?a}, b = ${a}
+a.x = ${?b.x}, b.x = ${a.x}, b = ${?a}, b = ${?a}
+b.x = ${a.x}, b = ${a}, b = ${a}, a.x = ${?b.x}
+b.x = ${a.x}, b = ${a}, b = ${?a}, a.x = ${?b.x}
+b.x = ${a.x}, b = ${a}, a.x = ${?b.x}, b = ${a}
+b.x = ${a.x}, b = ${a}, a.x = ${?b.x}, b = ${?a}
+b.x = ${a.x}, b = ${?a}, b = ${a}, a.x = ${?b.x}
+b.x = ${a.x}, b = ${?a}, b = ${?a}, a.x = ${?b.x}
+b.x = ${a.x}, b = ${?a}, a.x = ${?b.x}, b = ${a}
+b.x = ${a.x}, b = ${?a}, a.x = ${?b.x}, b = ${?a}
+b.x = ${a.x}, a.x = ${?b.x}, b = ${a}, b = ${a}
+b.x = ${a.x}, a.x = ${?b.x}, b = ${a}, b = ${?a}
+b.x = ${a.x}, a.x = ${?b.x}, b = ${?a}, b = ${a}
+b.x = ${a.x}, a.x = ${?b.x}, b = ${?a}, b = ${?a}
+
+= {"a":{},"b":{"x":"AX"},"c":{"x":"AX"}}
+b.x = ${a.x}, b = ${a}, a = {x = ${?c.x}}, c = ${b}
+b.x = ${a.x}, b = ${a}, a = {x = ${?c.x}}, c = ${?b}
+b.x = ${a.x}, b = ${a}, c = ${b}, a = {x = ${?c.x}}
+b.x = ${a.x}, b = ${a}, c = ${?b}, a = {x = ${?c.x}}
+b.x = ${a.x}, b = ${?a}, a = {x = ${?c.x}}, c = ${b}
+b.x = ${a.x}, b = ${?a}, a = {x = ${?c.x}}, c = ${?b}
+b.x = ${a.x}, b = ${?a}, c = ${b}, a = {x = ${?c.x}}
+b.x = ${a.x}, b = ${?a}, c = ${?b}, a = {x = ${?c.x}}
+b.x = ${a.x}, a = {x = ${?c.x}}, b = ${a}, c = ${b}
+b.x = ${a.x}, a = {x = ${?c.x}}, b = ${a}, c = ${?b}
+b.x = ${a.x}, a = {x = ${?c.x}}, b = ${?a}, c = ${b}
+b.x = ${a.x}, a = {x = ${?c.x}}, b = ${?a}, c = ${?b}
+b.x = ${a.x}, a = {x = ${?c.x}}, c = ${b}, b = ${a}
+b.x = ${a.x}, a = {x = ${?c.x}}, c = ${b}, b = ${?a}
+b.x = ${a.x}, a = {x = ${?c.x}}, c = ${?b}, b = ${a}
+b.x = ${a.x}, a = {x = ${?c.x}}, c = ${?b}, b = ${?a}
+b.x = ${a.x}, c = ${b}, b = ${a}, a = {x = ${?c.x}}
+b.x = ${a.x}, c = ${b}, b = ${?a}, a = {x = ${?c.x}}
+b.x = ${a.x}, c = ${b}, a = {x = ${?c.x}}, b = ${a}
+b.x = ${a.x}, c = ${b}, a = {x = ${?c.x}}, b = ${?a}
+b.x = ${a.x}, c = ${?b}, b = ${a}, a = {x = ${?c.x}}
+b.x = ${a.x}, c = ${?b}, b = ${?a}, a = {x = ${?c.x}}
+b.x = ${a.x}, c = ${?b}, a = {x = ${?c.x}}, b = ${a}
+b.x = ${a.x}, c = ${?b}, a = {x = ${?c.x}}, b = ${?a}
+a = {x = ${?c.x}}, b.x = ${a.x}, b = ${a}, c = ${b}
+a = {x = ${?c.x}}, b.x = ${a.x}, b = ${a}, c = ${?b}
+a = {x = ${?c.x}}, b.x = ${a.x}, b = ${?a}, c = ${b}
+a = {x = ${?c.x}}, b.x = ${a.x}, b = ${?a}, c = ${?b}
+a = {x = ${?c.x}}, b.x = ${a.x}, c = ${b}, b = ${a}
+a = {x = ${?c.x}}, b.x = ${a.x}, c = ${b}, b = ${?a}
+a = {x = ${?c.x}}, b.x = ${a.x}, c = ${?b}, b = ${a}
+a = {x = ${?c.x}}, b.x = ${a.x}, c = ${?b}, b = ${?a}
+a = {x = ${?c.x}}, c = ${b}, b.x = ${a.x}, b = ${a}
+a = {x = ${?c.x}}, c = ${b}, b.x = ${a.x}, b = ${?a}
+a = {x = ${?c.x}}, c = ${?b}, b.x = ${a.x}, b = ${a}
+a = {x = ${?c.x}}, c = ${?b}, b.x = ${a.x}, b = ${?a}
+c = ${b}, b.x = ${a.x}, b = ${a}, a = {x = ${?c.x}}
+c = ${b}, b.x = ${a.x}, b = ${?a}, a = {x = ${?c.x}}
+c = ${b}, b.x = ${a.x}, a = {x = ${?c.x}}, b = ${a}
+c = ${b}, b.x = ${a.x}, a = {x = ${?c.x}}, b = ${?a}
+c = ${b}, a = {x = ${?c.x}}, b.x = ${a.x}, b = ${a}
+c = ${b}, a = {x = ${?c.x}}, b.x = ${a.x}, b = ${?a}
+c = ${?b}, b.x = ${a.x}, b = ${a}, a = {x = ${?c.x}}
+c = ${?b}, b.x = ${a.x}, b = ${?a}, a = {x = ${?c.x}}
+c = ${?b}, b.x = ${a.x}, a = {x = ${?c.x}}, b = ${a}
+c = ${?b}, b.x = ${a.x}, a = {x = ${?c.x}}, b = ${?a}
+c = ${?b}, a = {x = ${?c.x}}, b.x = ${a.x}, b = ${a}
+c = ${?b}, a = {x = ${?c.x}}, b.x = ${a.x}, b = ${?a}
+
+= {"g":{"c":{"c":"HC","d":"HD","x":"HX"},"d":"GC"}}
+g.c = ${?g.d}, g.c = ${?h}, g.c = ${?g.c}, g.d = ${g.c}
+g.c = ${?g.d}, g.c = ${?h}, g.d = ${g.c}, g.c = ${?g.c}
+g.c = ${?g.d}, g.c = ${h}, g.c = ${g.c}, g.d = ${g.c}
+g.c = ${?g.d}, g.c = ${h}, g.d = ${g.c}, g.c = ${g.c}
+g.c = ${?g.d}, g.d = ${g.c}, g.c = ${?h}, g.c = ${?g.c}
+g.c = ${?g.d}, g.d = ${g.c}, g.c = ${h}, g.c = ${g.c}
+g.d = ${g.c}, g.c = ${?g.d}, g.c = ${?h}, g.c = ${?g.c}
+g.d = ${g.c}, g.c = ${?g.d}, g.c = ${h}, g.c = ${g.c}
+
+= {"g":{"c":{"c":"HC","d":"HD","x":"HX"}},"m":"GC"}
+g.c = ${?m}, g.c = ${?h}, g.c = ${?g.c}, m = ${g.c}
+g.c = ${?m}, g.c = ${?h}, m = ${g.c}, g.c = ${?g.c}
+g.c = ${?m}, g.c = ${h}, g.c = ${g.c}, m = ${g.c}
+g.c = ${?m}, g.c = ${h}, m = ${g.c}, g.c = ${g.c}
+g.c = ${?m}, m = ${g.c}, g.c = ${?h}, g.c = ${?g.c}
+g.c = ${?m}, m = ${g.c}, g.c = ${h}, g.c = ${g.c}
+m = ${g.c}, g.c = ${?m}, g.c = ${?h}, g.c = ${?g.c}
+m = ${g.c}, g.c = ${?m}, g.c = ${h}, g.c = ${g.c}
+
+= {"g":{"d":{"c":"HC","d":"HD","x":"HX"}},"m":"GD"}
+g.d = ${?m}, g.d = ${?h}, g.d = ${?g.d}, m = ${g.d}
+g.d = ${?m}, g.d = ${?h}, m = ${g.d}, g.d = ${?g.d}
+g.d = ${?m}, g.d = ${h}, g.d = ${g.d}, m = ${g.d}
+g.d = ${?m}, g.d = ${h}, m = ${g.d}, g.d = ${g.d}
+g.d = ${?m}, m = ${g.d}, g.d = ${?h}, g.d = ${?g.d}
+g.d = ${?m}, m = ${g.d}, g.d = ${h}, g.d = ${g.d}
+m = ${g.d}, g.d = ${?m}, g.d = ${?h}, g.d = ${?g.d}
+m = ${g.d}, g.d = ${?m}, g.d = ${h}, g.d = ${g.d}
