@@ -118,6 +118,28 @@ impl Resolver<'_> {
     matches!(self.probe_layers(layers, path, depth), Some(ExtractOutcome::Found(..)))
   }
 
+  /// Whether `layers`, which stand at the first `depth` segments of `path`, define an entry at `path` before any
+  /// non-object layer hides it.
+  fn has_entry_in_layers(&mut self, layers: &[ConfigValue], path: &[String], depth: usize) -> bool {
+    let rest = &path[depth..];
+    for (index, layer) in layers.iter().enumerate() {
+      match entry_probe(layer, rest) {
+        | EntryProbe::Defined => return true,
+        | EntryProbe::Hidden => return false,
+        | EntryProbe::Absent => {},
+        | EntryProbe::UnresolvedPrefix => {
+          if replace(&mut self.is_probing, true) {
+            return false;
+          }
+          let is_defined = self.is_defined_in_layers(&layers[index..], path, depth);
+          self.is_probing = false;
+          return is_defined;
+        },
+      }
+    }
+    false
+  }
+
   /// What a reference reads that looks back from the layer at `place`: the lower layers of the field, and below
   /// them what the lower layers of the objects around it have there.
   pub(super) fn layers_below(
@@ -256,7 +278,7 @@ impl Resolver<'_> {
 
   /// Whether the field of the layer at `place` was itself entered by a look back that had one layer left. With several
   /// layers left, the last one of them has nothing to look back to, and that is no cycle.
-  fn is_reached_by_look_back(&self, place: usize) -> bool {
+  pub(super) fn is_reached_by_look_back(&self, place: usize) -> bool {
     let layer = &self.active_layers[place];
     self.active_layers[..place].iter().any(|above| above.field == layer.field)
       && (layer.stack_height == 1 || self.is_beside_reentered(&layer.field))
@@ -371,6 +393,7 @@ impl Resolver<'_> {
           None,
           parts.iter().rev().map(ConcatPart::value),
           |_| Vec::new(),
+          |_, _| false,
           |resolver, _, part| resolver.extract_path(part, path, depth, seen_links),
         )
       },
@@ -440,9 +463,18 @@ impl Resolver<'_> {
       });
     }
     let lower_entries = |index: usize| written_entries(&layers[index + 1..], &path[depth..]).collect();
-    self.merge_extracted(Some(self.active_layers.len()), layers.iter(), lower_entries, |resolver, index, layer| {
-      resolver.in_layer(&path[..depth], layers, index, |resolver| resolver.extract_path(layer, path, depth, seen_links))
-    })
+    let has_lower_entry =
+      |resolver: &mut Self, index: usize| resolver.has_entry_in_layers(&layers[index + 1..], path, depth);
+    self.merge_extracted(
+      Some(self.active_layers.len()),
+      layers.iter(),
+      lower_entries,
+      has_lower_entry,
+      |resolver, index, layer| {
+        resolver
+          .in_layer(&path[..depth], layers, index, |resolver| resolver.extract_path(layer, path, depth, seen_links))
+      },
+    )
   }
 
   /// Merges what `extract` finds in each layer, the winning one first, until a layer hides the rest or the rest is read
@@ -453,6 +485,7 @@ impl Resolver<'_> {
     stack: Option<usize>,
     layers: impl Iterator<Item = &'v ConfigValue>,
     lower_entries: impl Fn(usize) -> Vec<&'v ConfigValue>,
+    has_lower_entry: impl Fn(&mut Self, usize) -> bool,
     mut extract: impl FnMut(&mut Self, usize, &ConfigValue) -> Result<ExtractOutcome, ConfigError>,
   ) -> Result<ExtractOutcome, ConfigError> {
     let mut found: Option<ConfigValue> = None;
@@ -504,9 +537,12 @@ impl Resolver<'_> {
         },
         | ExtractOutcome::Unresolvable => return Ok(ExtractOutcome::Unresolvable),
         | ExtractOutcome::LeadsBack(place, below) => {
-          let has_value = lower_entries(index).iter().any(|entry| !matches!(entry, ConfigValue::Unresolved(_)));
+          let has_value = found.is_some() || has_lower_entry(self, index);
           let below = below.map(|held| HeldValue {
-            value: found.as_ref().map_or(held.value.clone(), |top| Box::new(top.with_fallback(&held.value))),
+            value: match found.as_ref() {
+              | Some(top) => Box::new(top.with_fallback(&held.value)),
+              | None => held.value,
+            },
             lower: if has_value { LowerLayers::HaveValue } else { held.lower },
             ..held
           });
@@ -736,6 +772,22 @@ impl Resolver<'_> {
             exhausted.push(StackExhaustion::below(place));
             ExtractOutcome::Found(value, exhausted)
           },
+          | (ExtractOutcome::LeadsBack(back_place, Some(_)), _)
+            if !rest.is_empty()
+              && self
+                .visit_stack
+                .as_slice()
+                .get(back_place)
+                .is_some_and(|&id| self.id_paths[id as usize] == *sub_path) =>
+          {
+            if reference.optional {
+              ExtractOutcome::MissingInObject
+            } else if self.options.allow_unresolved() {
+              ExtractOutcome::Unresolvable
+            } else {
+              return Err(unresolved_error(reference));
+            }
+          },
           | (other, _) => other,
         }))
       },
@@ -746,6 +798,30 @@ impl Resolver<'_> {
 /// What `layers` have at `path`, or on the way there.
 fn written_entries<'v>(layers: &'v [ConfigValue], path: &'v [String]) -> impl Iterator<Item = &'v ConfigValue> {
   layers.iter().filter_map(|layer| written_entry(layer, path))
+}
+
+enum EntryProbe {
+  Defined,
+  Absent,
+  Hidden,
+  UnresolvedPrefix,
+}
+
+fn entry_probe(layer: &ConfigValue, rest: &[String]) -> EntryProbe {
+  let mut value = layer;
+  for key in rest {
+    match value {
+      | ConfigValue::Object(object) => match object.get(key) {
+        | Some(child) => value = child,
+        | None => {
+          return if object.value_kind() == ValueKind::ClosedObject { EntryProbe::Hidden } else { EntryProbe::Absent };
+        },
+      },
+      | ConfigValue::Unresolved(_) => return EntryProbe::UnresolvedPrefix,
+      | _ => return EntryProbe::Hidden,
+    }
+  }
+  EntryProbe::Defined
 }
 
 /// Whether `entry` has a value only as a whole.

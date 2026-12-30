@@ -18,7 +18,10 @@ const GENERATED: &str = include_str!("layered_cycles.txt");
 
 /// The environment has a variable for each of these paths.
 const VARIABLES: NamedAfterPaths =
-  NamedAfterPaths(&["a.x", "b.x", "c.x", "g.c", "g.d", "h.c", "h.d", "h.x", "p.x", "p.y", "p.q.x"]);
+  NamedAfterPaths(&["a.x", "b.x", "c.x", "g.c", "g.d", "h.c", "h.d", "h.x", "p.x", "p.y", "p.q.x", "v"]);
+
+/// An empty environment with no variables set.
+const EMPTY_ENV: NamedAfterPaths = NamedAfterPaths(&[]);
 
 fn outcome(result: Result<Config, ConfigError>) -> String {
   match result {
@@ -31,6 +34,11 @@ fn outcome(result: Result<Config, ConfigError>) -> String {
 fn with_env(hocon: &str) -> String {
   let config = Config::parse_str(hocon);
   outcome(config.and_then(|config| config.resolve_with_env(ResolveOptions::default(), &VARIABLES)))
+}
+
+fn with_empty_env(hocon: &str) -> String {
+  let config = Config::parse_str(hocon);
+  outcome(config.and_then(|config| config.resolve_with_env(ResolveOptions::default(), &EMPTY_ENV)))
 }
 
 fn without_env(hocon: &str) -> String {
@@ -167,4 +175,72 @@ fn an_included_reference_that_finds_the_end_of_a_stack_goes_on_to_the_root() {
   let config = Config::parse_source(&source, &Includes("c = ${c}, c = ${?u}"), IncludeOptions::default());
   let resolved = config.and_then(|config| config.resolve_with(ResolveOptions::default()));
   assert_eq!(outcome(resolved), r#"{"c":1,"g":{"c":1}}"#);
+}
+
+/// Unresolved lower layers below an entry-lookback cycle keep the omission open identically with no environment,
+/// an empty environment, and a populated environment (#10).
+#[test]
+fn unresolved_lower_layers_below_entry_lookback_match_across_env_modes() {
+  let rows = [
+    ("b.x = 1, b.x = ${?u}, b = ${?p.q}, p.x = ${?b.x}, p.q.x = ${?p.x}", r#"{"b":{"x":1},"p":{"q":{},"x":1}}"#),
+    ("c = 3, b.x = ${c}, b = ${?p.q}, p.x = ${?b.x}, p.q.x = ${?p.x}", r#"{"b":{"x":3},"c":3,"p":{"q":{},"x":3}}"#),
+    (
+      "b = ${?d}, d.x = 1, b = ${?p.q}, p.x = ${?b.x}, p.q.x = ${?p.x}",
+      r#"{"b":{"x":1},"d":{"x":1},"p":{"q":{},"x":1}}"#,
+    ),
+    ("b = ${?a}, a.y = ${?c.y}, a = {}, b.y = {}, c.y = ${?b.y}", r#"{"a":{},"b":{"y":{}},"c":{"y":{}}}"#),
+    ("b = ${?p.q}, p.x = ${?b.x}, p.q.x = ${?p.x}", r#"{"b":{},"p":{"q":{}}}"#),
+    ("b = { y = 1 }, b = ${?p.q}, p.x = ${?b.x}, p.q.x = ${?p.x}", r#"{"b":{"y":1},"p":{"q":{}}}"#),
+  ];
+  assert_outcomes(without_env, &rows);
+  assert_outcomes(with_empty_env, &rows);
+  assert_outcomes(with_env, &rows);
+  assert_outcomes(
+    with_env,
+    &[("b.x = ${?v}, b = ${?p.q}, p.x = ${?b.x}, p.q.x = ${?p.x}", r#"{"b":{"x":"V"},"p":{"q":{},"x":"V"}}"#)],
+  );
+}
+
+/// Re-entering a field with a multi-layer merge stack while resolving its enclosing object yields omission rather than
+/// closing a cycle, unless the layer is a single-layer stack, reached by lookback, or inside a closed object (#10).
+#[test]
+fn reentering_a_multi_layer_field_resolves_its_enclosing_object() {
+  let rows = [
+    ("c.y = ${?u}, c.y = ${?c}", r#"{"c":{"y":{}}}"#),
+    ("c.y = ${?u}, c.y = ${c}", r#"{"c":{"y":{}}}"#),
+    ("c.y = ${c}, c.y = ${?u}", r#"{"c":{"y":{}}}"#),
+    ("c.y = ${?c}, c.y = ${c}", r#"{"c":{"y":{}}}"#),
+    ("c.y = ${c}, c.y = ${?c}", "unresolved"),
+    ("c.y = ${c}, c.y = ${c}", "unresolved"),
+    ("c.y = ${?u}, c.y = ${c}, c.y = ${c}", r#"{"c":{"y":{"y":{}}}}"#),
+    ("c.y = ${c}, c.y = ${c}, c.y = ${?u}", "unresolved"),
+    ("c = 1, c.y = ${?u}, c.y = ${?c}", r#"{"c":{}}"#),
+    ("c = 1, c.y = ${?u}, c.y = ${c}", "unresolved"),
+    ("c = {}, b.y = ${?b}, c = ${?b}, b = ${?b}, b = ${?c.y}", r#"{"b":{},"c":{}}"#),
+    ("a = ${?b.y}, a.y = ${?a}, b = ${?c.y}, a = ${?b.y}, b = ${?a.y}", r#"{"a":{}}"#),
+  ];
+  assert_outcomes(without_env, &rows);
+  assert_outcomes(with_empty_env, &rows);
+  assert_outcomes(with_env, &rows);
+
+  for included in ["c = ${?u}, c = ${?h}", "c = ${?h}, c = ${?u}"] {
+    let source = ConfigSource::new("root", SourceSyntax::Conf, "h { include \"f\" }, g = ${?h}");
+    let config = Config::parse_source(&source, &Includes(included), IncludeOptions::default());
+    let resolved = config.and_then(|config| config.resolve_with(ResolveOptions::default()));
+    assert_eq!(outcome(resolved), r#"{"g":{"c":{}},"h":{"c":{}}}"#, "{included}");
+  }
+}
+
+/// When a path continues beyond a substitution whose target leads back to itself, that substitution closes the cycle
+/// and leaves lower layers readable (#10).
+#[test]
+fn continuing_past_a_cyclic_substitution_leaves_lower_layers_readable() {
+  let rows = [
+    ("b.y = 1, b.y = ${?c}, c.y = ${?b.y}, b = ${?c.y}, a = ${?c}", r#"{"a":{"y":1},"b":1,"c":{"y":1}}"#),
+    ("b.y = 1, b.y = ${?c}, c.y = ${b.y}, b = ${?c.y}, a = ${?c}", r#"{"a":{"y":1},"b":1,"c":{"y":1}}"#),
+    ("b.y = 1, b.y = ${?c}, c.y = ${?b.y}, b = ${c.y}, a = ${?c}", "unresolved"),
+  ];
+  assert_outcomes(without_env, &rows);
+  assert_outcomes(with_empty_env, &rows);
+  assert_outcomes(with_env, &rows);
 }
