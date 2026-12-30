@@ -73,9 +73,9 @@ The workflow uses [Trusted Publishing](https://crates.io/docs/trusted-publishing
 
 ### Register a crate
 
-The five current crates are registered. Repeat these steps before the first release that contains a new crate. crates.io lets you configure a trusted publisher only for a crate that exists, so the first version of a crate needs a token.
+The five current crates are registered. Repeat these steps for a new crate before the version bump of its first release. crates.io lets you configure a trusted publisher only for a crate that exists, so the first version of a crate needs a token.
 
-1. Check out the commit that gets the release tag.
+1. Check out a commit of `main` that still has the last released version. The crates that the new crate depends on are then on crates.io already. If the new crate needs a change of them that is not released, release that change first.
 2. Create a crates.io API token with the scopes `publish-new` and `publish-update`, limited to `fraktor-config*` and with a short expiry. Pass it to Cargo with `cargo login`.
 3. Publish the new crates in the order that `cargo xtask crates-io plan --format lines` prints. Run `cargo publish --locked -p <crate>` for each one.
 4. Revoke the token.
