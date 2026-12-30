@@ -12,8 +12,8 @@ use fraktor_config_domain::{
 
 use super::Resolver;
 use crate::{
-  resolve::{remembered::Remembered, resolved_slot::ResolvedSlot},
-  value::{ConfigPath, ConfigValue, Unresolved},
+  resolve::{remembered::Remembered, resolved_slot::ResolvedSlot, stack_progress::StackProgress},
+  value::{ConfigObject, ConfigPath, ConfigValue, Unresolved},
 };
 
 impl Resolver<'_> {
@@ -161,6 +161,27 @@ impl Resolver<'_> {
     stack.has_object_above = true;
   }
 
+  /// Keeps `resolved` for the lower layers of the merge stack around `path`, when a reference in that stack has read
+  /// the object that is `written` there.
+  pub(super) fn know_entry(&mut self, path: &ConfigPath, written: &ConfigObject, resolved: &ConfigObject) {
+    let followed = self.followed.len();
+    let is_around = |stack: &&mut StackProgress| stack.followed < followed && stack.is_around(path.segments());
+    if let Some(stack) = self.stacks.iter_mut().rev().find(is_around).filter(|stack| stack.lost.is_empty()) {
+      stack.read.insert(path.clone(), (written.clone(), resolved.clone()));
+    }
+  }
+
+  /// What a reference in the merge stack around `path` has read there, when it is `written` in the current layer.
+  pub(super) fn known_entry(&mut self, path: &ConfigPath, written: &ConfigObject) -> Option<ConfigObject> {
+    let stack = self.stacks.iter().rev().find(|stack| stack.is_around(path.segments()))?;
+    let (known, resolved) = stack.read.get(path)?;
+    if known != written || self.replacing.contains(&stack.field) {
+      return None;
+    }
+    self.unsure_objects.insert(stack.field.clone());
+    Some(resolved.clone())
+  }
+
   /// Whether a higher layer of a merge stack around `path` has lost it, and no layer from the current one on has it.
   fn is_lost_above(&mut self, path: &ConfigPath) -> bool {
     let segments = path.segments();
@@ -227,6 +248,12 @@ impl Resolver<'_> {
     matches!(known, Some(ResolvedSlot::Value(value)) if !matches!(value, ConfigValue::Object(_) | ConfigValue::Unresolved(_)))
   }
 
+  /// Whether no reference is being followed that stands in the object at `field`, or outside of it.
+  fn follows_nothing_inside(&self, field: &[String]) -> bool {
+    let stack = self.stacks.iter().rev().find(|stack| stack.field == field);
+    self.followed.len() == stack.map_or(0, |stack| stack.followed)
+  }
+
   /// Whether an object around `path` has replaced a value of another kind. Only told with an environment.
   pub(super) fn is_in_replacing_object(&mut self, path: &[String]) -> bool {
     if self.env.is_none() {
@@ -241,7 +268,7 @@ impl Resolver<'_> {
         | Some(ConfigValue::Unresolved(Unresolved::DelayedMerge(..))) if index + 1 < path.len() => {
           let field = &path[..=index];
           if !has_replaced && !self.replacing.contains(field) {
-            if self.followed.is_empty() && !self.is_evaluated_below(path) {
+            if self.follows_nothing_inside(field) && !self.is_evaluated_below(path) {
               self.unsure_objects.insert(field.to_vec());
             }
             return false;
@@ -256,7 +283,7 @@ impl Resolver<'_> {
 }
 
 /// What `layer` has at `rest`, or the reference on the way there.
-fn written_entry<'v>(layer: &'v ConfigValue, rest: &[String]) -> Option<&'v ConfigValue> {
+pub(super) fn written_entry<'v>(layer: &'v ConfigValue, rest: &[String]) -> Option<&'v ConfigValue> {
   let mut value = layer;
   for key in rest {
     match value {
