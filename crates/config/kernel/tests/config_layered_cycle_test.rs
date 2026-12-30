@@ -189,15 +189,39 @@ fn unresolved_lower_layers_below_entry_lookback_match_across_env_modes() {
       r#"{"b":{"x":1},"d":{"x":1},"p":{"q":{},"x":1}}"#,
     ),
     ("b = ${?a}, a.y = ${?c.y}, a = {}, b.y = {}, c.y = ${?b.y}", r#"{"a":{},"b":{"y":{}},"c":{"y":{}}}"#),
+    // Repeated and nested lookback layers still expose lower definitions (R1, R1-3x, R2, R3).
+    ("b.x = 3, b = ${?p.q}, b = ${?p.q}, p.x = ${?b.x}, p.q.x = ${?p.x}", r#"{"b":{"x":3},"p":{"q":{},"x":3}}"#),
+    (
+      "b.x = 3, b = ${?p.q}, b = ${?p.q}, b = ${?p.q}, p.x = ${?b.x}, p.q.x = ${?p.x}",
+      r#"{"b":{"x":3},"p":{"q":{},"x":3}}"#,
+    ),
+    (
+      "b = ${?d}, d.x = 1, d = ${?p.q}, b = ${?p.q}, p.x = ${?b.x}, p.q.x = ${?p.x}",
+      r#"{"b":{"x":1},"d":{"x":1},"p":{"q":{},"x":1}}"#,
+    ),
+    (
+      "b = ${?d}, d = ${?e}, e.x = 1, d = ${?p.q}, b = ${?p.q}, p.x = ${?b.x}, p.q.x = ${?p.x}",
+      r#"{"b":{"x":1},"d":{"x":1},"e":{"x":1},"p":{"q":{},"x":1}}"#,
+    ),
     ("b = ${?p.q}, p.x = ${?b.x}, p.q.x = ${?p.x}", r#"{"b":{},"p":{"q":{}}}"#),
     ("b = { y = 1 }, b = ${?p.q}, p.x = ${?b.x}, p.q.x = ${?p.x}", r#"{"b":{"y":1},"p":{"q":{}}}"#),
   ];
   assert_outcomes(without_env, &rows);
   assert_outcomes(with_empty_env, &rows);
   assert_outcomes(with_env, &rows);
+  let mutual =
+    [("b = ${?d}, d = ${?b}, b = ${?p.q}, p.x = ${?b.x}, p.q.x = ${?p.x}", r#"{"b":{},"d":{},"p":{"q":{}}}"#)];
+  assert_outcomes(without_env, &mutual);
+  assert_outcomes(with_empty_env, &mutual);
   assert_outcomes(
     with_env,
-    &[("b.x = ${?v}, b = ${?p.q}, p.x = ${?b.x}, p.q.x = ${?p.x}", r#"{"b":{"x":"V"},"p":{"q":{},"x":"V"}}"#)],
+    &[
+      ("b.x = ${?v}, b = ${?p.q}, p.x = ${?b.x}, p.q.x = ${?p.x}", r#"{"b":{"x":"V"},"p":{"q":{},"x":"V"}}"#),
+      (
+        "b = ${?d}, d = ${?b}, b = ${?p.q}, p.x = ${?b.x}, p.q.x = ${?p.x}",
+        r#"{"b":{"x":"BX"},"d":{"x":"BX"},"p":{"q":{},"x":"BX"}}"#,
+      ),
+    ],
   );
 }
 
@@ -216,6 +240,14 @@ fn reentering_a_multi_layer_field_resolves_its_enclosing_object() {
     ("c.y = ${c}, c.y = ${c}, c.y = ${?u}", "unresolved"),
     ("c = 1, c.y = ${?u}, c.y = ${?c}", r#"{"c":{}}"#),
     ("c = 1, c.y = ${?u}, c.y = ${c}", "unresolved"),
+    ("p = ${?u}, p { c = 1, c.y = ${?u}, c.y = ${p.c} }", "unresolved"),
+    ("p = ${?u}, p { c = 1, c.y = ${?u}, c.y = ${?p.c} }", r#"{"p":{"c":{}}}"#),
+    ("a = ${?u}, a { p = ${?u}, p { c = 1, c.y = ${?u}, c.y = ${a.p.c} } }", "unresolved"),
+    ("p = ${?u}, p { c = 1, c.y = 2, c.y = ${p.c} }", r#"{"p":{"c":{"y":{"y":2}}}}"#),
+    (
+      "p = { c = 1, c.z = 2 }, p = ${?q}, q = { c = { y = ${?u}, y = ${p.c} } }",
+      r#"{"p":{"c":{"y":{"z":2},"z":2}},"q":{"c":{"y":{"z":2}}}}"#,
+    ),
     ("c = {}, b.y = ${?b}, c = ${?b}, b = ${?b}, b = ${?c.y}", r#"{"b":{},"c":{}}"#),
     ("a = ${?b.y}, a.y = ${?a}, b = ${?c.y}, a = ${?b.y}, b = ${?a.y}", r#"{"a":{}}"#),
   ];

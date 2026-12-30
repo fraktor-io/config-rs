@@ -121,6 +121,7 @@ pub(crate) fn resolve_object(
     walks: Vec::new(),
     walk_cut: CycleCut::new(),
     entered: Vec::new(),
+    closed_objects: Vec::new(),
     carriers: ObjectCarriers::new(),
     scope: StackScope::document(),
     chain: ReferenceChain::new(),
@@ -171,6 +172,8 @@ struct Resolver<'a> {
   walk_cut: CycleCut,
   /// The objects around the entry that is being evaluated, the outermost first.
   entered: Vec<EnteredObject>,
+  /// Paths of enclosing `ClosedObject` layers currently being evaluated, the outermost first.
+  closed_objects: Vec<Vec<String>>,
   /// The layers that the innermost list or object is the value of.
   carriers: ObjectCarriers,
   /// The layers of the current reading of the document.
@@ -200,13 +203,21 @@ impl Resolver<'_> {
     prefix: &mut Vec<String>,
     use_memo: bool,
   ) -> Result<ConfigObject, ConfigError> {
+    let is_closed = obj.value_kind() == ValueKind::ClosedObject;
+    if is_closed {
+      self.closed_objects.push(prefix.clone());
+    }
     let mut ordered: Vec<_> = obj.entries().iter().collect();
     let mask = FieldOrder::mask(ordered.len());
     ordered.sort_by_cached_key(|(key, value)| {
       let hash = key.encode_utf16().fold(0, FieldOrder::extend);
       (FieldOrder::rank(hash, mask), value.first_position())
     });
-    self.resolve_in_order(obj, ordered, prefix, use_memo)
+    let result = self.resolve_in_order(obj, ordered, prefix, use_memo);
+    if is_closed {
+      self.closed_objects.pop();
+    }
+    result
   }
 
   fn resolve_in_order<'v>(
@@ -643,25 +654,14 @@ impl Resolver<'_> {
     }
   }
 
-  /// Whether an enclosing object of `path` in the root document replaced a non-object value.
+  /// Whether an enclosing object layer currently being evaluated for `path` replaced a non-object value.
   fn is_in_closed_object(&self, path: &[String]) -> bool {
-    let mut object = self.root;
-    for key in path.iter().take(path.len().saturating_sub(1)) {
-      match object.get(key) {
-        | Some(ConfigValue::Object(child)) => {
-          if child.value_kind() == ValueKind::ClosedObject {
-            return true;
-          }
-          object = child;
-        },
-        | _ => break,
-      }
-    }
-    false
+    self.closed_objects.iter().any(|closed| closed.len() < path.len() && path.starts_with(closed))
   }
 
-  /// Whether a later reader may still find what an optional reference lacks here that leads back to the field at `place`.
-  /// With an environment, the first reader settles the path to an entry, unless a lower layer defines it.
+  /// Whether a later reader may still find what an optional reference lacks here that leads back to the field at
+  /// `place`. When the lookup leads back to an entry itself (rather than an enclosing object), the omission stays open
+  /// only if the entry is not the caller's own field and another layer in the merge stack defines it.
   fn stays_open(&self, place: usize, entry: Option<LowerLayers>) -> bool {
     let is_own_entry = place + 1 == self.visit_stack.len();
     entry.is_none_or(|lower| !is_own_entry && lower == LowerLayers::HaveValue)
