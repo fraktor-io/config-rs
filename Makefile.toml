@@ -17,6 +17,7 @@ dependencies = [
   "syn-check",
   "packaging-check",
   "quint-check",
+  "quint-shards-verify",
   "lean-isolation",
   "deny",
   "check",
@@ -42,7 +43,7 @@ args = ["fmt", "--all"]
 
 [tasks.fmt-xtask]
 command = "cargo"
-args = ["fmt", "--manifest-path", "tools/xtask/Cargo.toml"]
+args = ["fmt", "--manifest-path", "tools/xtask/Cargo.toml", "--all"]
 
 [tasks.fmt-fuzz]
 command = "cargo"
@@ -58,7 +59,7 @@ args = ["fmt", "--all", "--check"]
 
 [tasks.fmt-check-xtask]
 command = "cargo"
-args = ["fmt", "--manifest-path", "tools/xtask/Cargo.toml", "--check"]
+args = ["fmt", "--manifest-path", "tools/xtask/Cargo.toml", "--all", "--check"]
 
 [tasks.fmt-check-fuzz]
 command = "cargo"
@@ -130,7 +131,7 @@ command = "cargo"
 args = ["check", "--manifest-path", "fuzz/Cargo.toml", "--locked", "--all-targets"]
 
 [tasks.xtask-test]
-description = "Run the tests of xtask"
+description = "Run the tests of xtask and its domain crate"
 command = "cargo"
 args = ["test", "--manifest-path", "tools/xtask/Cargo.toml", "--locked"]
 
@@ -178,6 +179,16 @@ args = ["xtask", "quint-check", "typecheck"]
 description = "Check that every Quint specification is registered, cached, and replayed"
 command = "cargo"
 args = ["xtask", "quint-check", "mbt-replays-check"]
+
+[tasks.quint-shards-plan]
+description = "Show the split into shards, for example `makers quint-shards-plan --shards 4`"
+command = "cargo"
+args = ["xtask", "quint-shards", "plan", "--format", "text", "${@}"]
+
+[tasks.quint-shards-verify]
+description = "Check that every Quint specification and replay runs in exactly one shard"
+command = "cargo"
+args = ["xtask", "quint-shards", "verify-partition"]
 
 [tasks.lean-isolation]
 description = "Check the Lean targets and proofs without running Lean"

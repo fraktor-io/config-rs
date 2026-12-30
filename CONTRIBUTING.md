@@ -12,8 +12,8 @@ Search the [existing issues](https://github.com/fraktor-io/config-rs/issues) bef
 | `crates/config/*/specs/` | Quint specifications |
 | `itf-cache/traces/` | Cached traces of the Quint specifications |
 | `mbt-replays/`, `quint-verify/` | Registrations of the trace replays, and the bounds for `quint verify` |
-| `tools/lean/` | Lean 4 proofs about `fraktor-config-domain` |
-| `tools/xtask/` | Repository checks and release automation |
+| `tools/lean/` | Lean 4 proofs: `product/` about `fraktor-config-domain`, `tooling/` about `quint-shards-domain` |
+| `tools/xtask/` | Repository checks and release automation, with the pure crate `quint-shards-domain` |
 | `fuzz/` | Fuzz targets |
 | `docs/` | Design documents, guides, and intended differences from Apache Pekko |
 
@@ -63,9 +63,19 @@ If you change how includes, substitutions, or layers behave, change the Quint sp
 3. Add a negative control: a broken variant of the model that the replay must reject.
 4. Register each new test in `mbt-replays/`, and each new specification in `quint-verify/` and `itf-cache/traces/`. `makers quint-check` reports what is missing.
 
+#### Shards
+
+The `Quint Verify` workflow spreads the specifications over shards. The repository variable `QUINT_VERIFY_SHARDS` sets their number: `1`, `2`, `4`, `8`, or `16`, and `1` without the variable. Any other value fails the workflow.
+
+- `makers quint-shards-plan` shows the split and `k_eff`, the number of shards past which another shard no longer saves time. Pass `--shards 4` to see another split. Raise the variable only while it stays at or below `k_eff`.
+- `makers quint-shards-verify` checks that every specification and every replay runs in exactly one shard, for all five numbers.
+- The job `Quint Verify gate` passes only when every planned shard succeeded. A skipped, cancelled, or missing shard fails it. Make this job the required check, because the names of the shard jobs change with their number.
+
+The split uses `weight_sec` in `quint-verify/<name>.json`: the seconds that a GitHub runner needs for the typecheck and all replays of the specification, one after the other. Without it, `timeout_sec` counts.
+
 ### Lean 4
 
-The pure decisions are in `fraktor-config-domain`. The `Lean Verify` workflow translates that crate to Lean and checks the proofs against the result, so you do not need Lean for a change that keeps the proofs valid.
+The pure decisions are in `fraktor-config-domain`, and those of the Quint shards in `tools/xtask/quint-shards-domain`. The `Lean Verify` workflow translates these crates to Lean and checks the proofs against the result, so you do not need Lean for a change that keeps the proofs valid.
 
 If the workflow warns that the committed Lean is stale, download and extract its `regenerated-lean` artifact, run `cargo xtask lean-verify sync-generated --out-dir <directory>` with the directory that holds `gen_*`, and commit the changes. Do not use `sorry`, `admit`, or `axiom` in a proof. `makers lean-isolation` rejects them.
 
