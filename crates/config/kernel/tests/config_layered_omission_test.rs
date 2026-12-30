@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Fields without a value in the merge stack of an object, and required references that close a cycle (#3).
+//!
+//! `HOCON.md:839-853` makes a reference missing that neither lazy evaluation nor looking back can resolve, and leaves
+//! open when a field without a value hides the variable of its name. The expected values were observed on the published
+//! `com.typesafe:config:1.4.9`, except where a test says otherwise.
+
+use std::collections::BTreeMap;
+
+use fraktor_config_kernel::{resolve::ResolveOptions, Config, ConfigError};
+use fraktor_config_port::{EnvError, EnvProvider};
+
+struct MemoryEnv(BTreeMap<&'static str, &'static str>);
+
+impl EnvProvider for MemoryEnv {
+  fn get(&self, name: &str) -> Result<Option<String>, EnvError> {
+    Ok(self.0.get(name).map(|value| (*value).to_owned()))
+  }
+
+  fn names_with_prefix(&self, prefix: &str) -> Result<Vec<String>, EnvError> {
+    Ok(self.0.keys().filter(|name| name.starts_with(prefix)).map(|name| (*name).to_owned()).collect())
+  }
+}
+
+fn outcome(result: Result<Config, ConfigError>) -> String {
+  match result {
+    | Ok(config) => config.to_string(),
+    | Err(ConfigError::UnresolvedSubstitution { path, .. }) => format!("unresolved {path}"),
+    | Err(ConfigError::WrongType { path, .. }) => format!("wrong type {path}"),
+    | Err(error) => error.to_string(),
+  }
+}
+
+fn with_env(hocon: &str) -> String {
+  let env = MemoryEnv(BTreeMap::from([
+    ("g.c", "GC"),
+    ("g.d", "GD"),
+    ("g.e.c", "GEC"),
+    ("p.d", "PD"),
+    ("p.x", "PX"),
+    ("p.q.x", "PQX"),
+  ]));
+  outcome(Config::parse_str(hocon).and_then(|config| config.resolve_with_env(ResolveOptions::default(), &env)))
+}
+
+fn without_env(hocon: &str) -> String {
+  outcome(Config::parse_str(hocon).and_then(|config| config.resolve_with(ResolveOptions::default())))
+}
+
+fn assert_outcomes(resolve: fn(&str) -> String, rows: &[(&str, &str)]) {
+  let different: Vec<_> = rows
+    .iter()
+    .map(|(hocon, expected)| (hocon, expected, resolve(hocon)))
+    .filter(|(_, expected, actual)| actual != *expected)
+    .map(|(hocon, expected, actual)| format!("{hocon}\n  expected {expected}\n  actual   {actual}"))
+    .collect();
+  assert!(different.is_empty(), "{}", different.join("\n"));
+}
+
+#[test]
+fn a_lower_layer_reads_the_variable_of_an_entry_that_the_object_above_has_lost() {
+  assert_outcomes(
+    with_env,
+    &[
+      ("g = ${?unset}, g.c = ${?g.d}, g.d = ${?unset}", r#"{"g":{"c":"GD"}}"#),
+      ("g = ${?unset}, g.e.x = ${?g.e.c}, g.e.c = ${?unset}", r#"{"g":{"e":{"x":"GEC"}}}"#),
+      // Both entries stand in one object, which has lost nothing yet.
+      ("g = {c = ${?g.d}, d = ${?unset}}", r#"{"g":{}}"#),
+      // The lower layer has the entry itself.
+      ("g = {c = ${?unset}}, g = ${?unset}, g = {x = ${?g.c}}, g = {c = ${?unset}}", r#"{"g":{}}"#),
+      // An earlier reader has settled the path.
+      ("a = ${?g.d}, g = ${?unset}, g.c = ${?g.d}, g.d = ${?unset}", r#"{"g":{}}"#),
+    ],
+  );
+}
+
+#[test]
+fn a_cycle_settles_an_entry_only_when_objects_merge() {
+  assert_outcomes(
+    with_env,
+    &[
+      ("g = ${?unset}, g = {c = ${?g.c}}, h = ${?g.c}", r#"{"g":{},"h":"GC"}"#),
+      ("g = {}, g = ${?unset}, g = {c = ${?g.c}}, h = ${?g.c}", r#"{"g":{},"h":"GC"}"#),
+      ("g = ${?unset}, g = {c = ${?g.c}}, g = {}, h = ${?g.c}", r#"{"g":{}}"#),
+      ("g = {d = 1}, g = ${?unset}, g = {c = ${?g.c}}, h = ${?g.c}", r#"{"g":{"d":1}}"#),
+      ("g = ${?unset}, g = {c = ${?g.c}}, g = {d = 1}, h = ${?g.c}", r#"{"g":{"d":1}}"#),
+      // Another entry of the object has read it as well.
+      ("g = ${?unset}, g.d = ${?g.c}, g.c = ${?g.c}, h = ${?g.c}", r#"{"g":{}}"#),
+    ],
+  );
+}
+
+#[test]
+fn an_object_replaces_a_value_that_only_a_reference_has() {
+  assert_outcomes(
+    with_env,
+    &[
+      ("p = ${?p.x}, p.q.x = ${?p.q.x}", r#"{"p":{"q":{"x":"PQX"}}}"#),
+      ("p = ${?h}, h = 1, p.d = ${?p.d}", r#"{"h":1,"p":{"d":"PD"}}"#),
+      ("g = 1, g = ${?unset}, g.c = ${?g.c}", r#"{"g":{"c":"GC"}}"#),
+      ("p = ${?h}, h = {z = 1}, p.d = ${?p.d}", r#"{"h":{"z":1},"p":{"z":1}}"#),
+      ("p = ${?unset}, p.d = ${?p.d}", r#"{"p":{}}"#),
+    ],
+  );
+}
+
+#[test]
+fn an_optional_reference_does_not_take_back_a_required_cycle() {
+  let rows = [
+    ("g.c = ${?unset}, g.c = ${?h}, h = ${g.c}", "unresolved g.c"),
+    ("c = ${?h}x, h = ${c}", "unresolved c"),
+    ("a = ${?c}, a = {z = 1}, c = ${a}", "unresolved a"),
+    // The optional reference closes the cycle here, because `x` is resolved first.
+    ("p.y = ${?p.x} z, p.x = ${p.y}", r#"{"p":{"x":" z","y":" z"}}"#),
+    // So it is with a reader outside of the cycle, as `p` is resolved before `h`, but not when that reader comes first.
+    ("p.y = ${?p.x} z, p.x = ${p.y}, h = ${?p.y}", r#"{"h":" z","p":{"x":" z","y":" z"}}"#),
+    ("c = ${?b} z, b = ${c}, a = ${?c}", "unresolved c"),
+  ];
+  assert_outcomes(with_env, &rows);
+  assert_outcomes(without_env, &rows);
+}
+
+#[test]
+fn a_required_reference_reads_the_variable_that_several_lower_layers_leave() {
+  assert_outcomes(
+    with_env,
+    &[
+      ("g.c = ${?g.c}, g.c = ${?h}, h = ${g.c}", "unresolved g.c"),
+      ("g.c = ${?g.c}, g.c = ${?g.c}, g.c = ${?h}, h = ${g.c}", r#"{"g":{"c":"GC"},"h":"GC"}"#),
+    ],
+  );
+}
+
+/// An intended difference, see `docs/pekko-differences/3-config-object-text-concat.yaml`. The jar drops the text of the
+/// first two documents and gives the object.
+#[test]
+fn an_object_does_not_join_text_on_either_side() {
+  let rows = [
+    ("w = {c = 1}, x = ${?w}-", "wrong type x"),
+    ("w = {c = 1}, x = ${w}-", "wrong type x"),
+    ("w = {c = 1}, x = -${?w}", "wrong type x"),
+    ("w = {c = 1}, x = - ${w}", "wrong type x"),
+  ];
+  assert_outcomes(with_env, &rows);
+  assert_outcomes(without_env, &rows);
+}
+
+/// An intended difference, see `docs/pekko-differences/3-config-replaced-object-reference.yaml`. The jar reads `g.d` of
+/// the first document from the variable `g.c`, and leaves it out without that variable.
+#[test]
+fn a_reference_reads_an_entry_of_an_object_that_has_replaced_a_value() {
+  let rows = [
+    ("g = 9, h = 7, g.c = ${?h}, g.d = ${?g.c}", r#"{"g":{"c":7,"d":7},"h":7}"#),
+    ("h = 7, g.c = ${?h}, g.d = ${?g.c}", r#"{"g":{"c":7,"d":7},"h":7}"#),
+  ];
+  assert_outcomes(with_env, &rows);
+  assert_outcomes(without_env, &rows);
+}
+
+/// The entries are evaluated a second time once `h` is known. The first time takes nothing from the expansion budget.
+#[test]
+fn an_object_that_is_evaluated_again_stays_in_the_expansion_budget() {
+  let entries: String = (0..300).map(|index| format!(", p.a{index} = ${{?p.a{index}}}")).collect();
+  let hocon = format!("h = 1, p = ${{?h}}{entries}, p.d = ${{?p.d}}");
+  assert_eq!(with_env(&hocon), r#"{"h":1,"p":{"d":"PD"}}"#);
+}
