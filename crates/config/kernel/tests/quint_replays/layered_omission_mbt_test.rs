@@ -13,7 +13,7 @@ use fraktor_config_port::{EnvError, EnvProvider};
 use crate::mbt_support_test::{cached_traces, extract_states, field_str, run_mbt, Walks};
 
 const SPEC: &str = "specs/interface/config_layered_omission_contract.qnt";
-const SAMPLES: usize = 40;
+const SAMPLES: usize = 60;
 
 const fn walks(step: &'static str) -> Walks {
   Walks { main: "config_layered_omission_contract", init: "init", step, samples: SAMPLES }
@@ -24,7 +24,7 @@ struct Variables {
   has_any: bool,
 }
 
-const NAMES: [&str; 2] = ["g.c", "g.d"];
+const NAMES: [&str; 4] = ["a.x", "b.x", "g.c", "g.d"];
 
 impl EnvProvider for Variables {
   fn get(&self, name: &str) -> Result<Option<String>, EnvError> {
@@ -59,6 +59,7 @@ fn document_text(text: &ConfigValue) -> (&'static str, &'static str) {
     | ("Lost", "InOneObject") => ("g = ${?unset}, g = {c = ${?g.d}, d = ${?unset}}", "g.c"),
     | ("Lost", "DefinedBelow") => ("g = {d = ${?unset}}, g = ${?unset}, g = {c = ${?g.d}}, g = {d = ${?unset}}", "g.c"),
     | ("Lost", "ReadBefore") => ("a = ${?g.d}, g = ${?unset}, g.c = ${?g.d}, g.d = ${?unset}", "g.c"),
+    | ("Lost", "ReadByReference") => ("g = ${?unset}, g.q.x = ${?g.d}, g.d = ${?unset}, g = ${?g.q}", "g.q.x"),
     | ("Cycled", "NoObject") => ("g = ${?unset}, g = {c = ${?g.c}}, h = ${?g.c}", "h"),
     | ("Cycled", "EmptyBelow") => ("g = {}, g = ${?unset}, g = {c = ${?g.c}}, h = ${?g.c}", "h"),
     | ("Cycled", "EmptyAbove") => ("g = ${?unset}, g = {c = ${?g.c}}, g = {}, h = ${?g.c}", "h"),
@@ -72,6 +73,16 @@ fn document_text(text: &ConfigValue) -> (&'static str, &'static str) {
     | ("Required", "AtTheTarget") => ("a = ${?b} z, b = ${a}", "b"),
     | ("Required", "AtTheReference") => ("b = ${?a} z, a = ${b}", "a"),
     | ("Required", "Outside") => ("c = ${?b} z, b = ${c}, a = ${?c}", "b"),
+    | ("LooksBack", "Alone") => ("g.c = ${?m}, m = ${g.c}", "g.c"),
+    | ("LooksBack", "AboveNothing") => ("g.c = ${?unset}, g.c = ${?m}, m = ${g.c}", "g.c"),
+    | ("LooksBack", "AboveOneReference") => ("g.c = ${?g.c}, g.c = ${?m}, m = ${g.c}", "g.c"),
+    | ("LooksBack", "AboveTwoReferences") => ("g.c = ${?g.c}, g.c = ${?g.c}, g.c = ${?m}, m = ${g.c}", "g.c"),
+    | ("LooksBack", "BelowNothing") => ("g.c = ${?m}, g.c = ${?unset}, m = ${g.c}", "g.c"),
+    | ("LooksBack", "BelowAReference") => ("g.c = ${?m}, g.c = ${?unset}, g.c = ${?g.c}, m = ${g.c}", "g.c"),
+    | ("LooksBack", "ThroughTheObject") => ("g.c = ${g.c}, g.c = ${?g.d}, g.d = ${?g}", "g.c"),
+    | ("LeadsBack", "NoValue") => ("a.x = ${?b.x}, b = ${?a}", "a.x"),
+    | ("LeadsBack", "LowerValue") => ("a.x = ${?b.x}, b.x = 1, b = ${?a}", "a.x"),
+    | ("LeadsBack", "Concatenated") => ("a.x = ${?b.x}, b.x = 1, b = ${?a} {y = 1}", "a.x"),
     | other => panic!("unknown text {other:?}"),
   }
 }
@@ -84,7 +95,7 @@ fn reading(document: &str, has_variables: bool, path: &str) -> String {
     | Ok(r#""variable""#) => "Variable".to_owned(),
     | Ok(_) => "Written".to_owned(),
     | Err(ConfigError::Missing { .. }) => "Missing".to_owned(),
-    | Err(ConfigError::UnresolvedSubstitution { .. }) => "Fails".to_owned(),
+    | Err(ConfigError::UnresolvedSubstitution { .. } | ConfigError::Cycle { .. }) => "Fails".to_owned(),
     | Err(error) => error.to_string(),
   }
 }
@@ -108,10 +119,10 @@ fn replay_traces(traces: &[ConfigValue]) -> Result<BTreeSet<String>, Replay> {
   replays.map(|replay| if replay.actual == replay.expected { Ok(replay.document) } else { Err(replay) }).collect()
 }
 
-/// The walks reach every document: 17 texts, with variables and without.
+/// The walks reach every document: 28 texts, with variables and without.
 fn matches_every_document(traces: &[ConfigValue]) {
   let seen = replay_traces(traces).expect("the resolver must follow the spec");
-  assert_eq!(seen.len(), 34, "{seen:#?}");
+  assert_eq!(seen.len(), 56, "{seen:#?}");
 }
 
 fn rejects(traces: &[ConfigValue], document: &str, expected: &str, actual: &str) {
@@ -136,6 +147,20 @@ fn rejects_a_forgiven_required_cycle(traces: &[ConfigValue]) {
   rejects(traces, "a = ${?b} z, b = ${a} (with variables)", "Written", "Fails");
 }
 
+fn rejects_a_closed_end_of_a_stack(traces: &[ConfigValue]) {
+  let document = "g.c = ${?m}, g.c = ${?unset}, g.c = ${?g.c}, m = ${g.c} (with variables)";
+  rejects(traces, document, "Fails", "Variable");
+}
+
+fn rejects_a_value_below_the_own_entry(traces: &[ConfigValue]) {
+  rejects(traces, "a.x = ${?b.x}, b.x = 1, b = ${?a} (with variables)", "Written", "Missing");
+}
+
+fn rejects_a_forgotten_read_object(traces: &[ConfigValue]) {
+  let document = "g = ${?unset}, g.q.x = ${?g.d}, g.d = ${?unset}, g = ${?g.q} (with variables)";
+  rejects(traces, document, "Variable", "Missing");
+}
+
 #[test]
 fn layered_omissions_match_the_cached_walks() {
   matches_every_document(&cached_traces(SPEC, walks("step")));
@@ -147,6 +172,9 @@ fn layered_omissions_reject_the_cached_mutants() {
   rejects_a_settled_cycle(&cached_traces(SPEC, walks("mutantStepSettlesACycle")));
   rejects_a_forgotten_replaced_value(&cached_traces(SPEC, walks("mutantStepForgetsAReplacedValue")));
   rejects_a_forgiven_required_cycle(&cached_traces(SPEC, walks("mutantStepForgivesARequiredCycle")));
+  rejects_a_closed_end_of_a_stack(&cached_traces(SPEC, walks("mutantStepClosesTheEndOfAStack")));
+  rejects_a_value_below_the_own_entry(&cached_traces(SPEC, walks("mutantStepReadsBelowItsOwnEntry")));
+  rejects_a_forgotten_read_object(&cached_traces(SPEC, walks("mutantStepForgetsAReadObject")));
 }
 
 #[test]
@@ -182,4 +210,25 @@ fn layered_omissions_reject_a_forgotten_replaced_value() {
 fn layered_omissions_reject_a_forgiven_required_cycle() {
   let test = "layered_omission_mbt_test::layered_omissions_reject_a_forgiven_required_cycle";
   run_mbt(SPEC, walks("mutantStepForgivesARequiredCycle"), test, rejects_a_forgiven_required_cycle);
+}
+
+#[test]
+#[ignore = "runs quint for model-based testing; executed by the quint CI job"]
+fn layered_omissions_reject_a_closed_end_of_a_stack() {
+  let test = "layered_omission_mbt_test::layered_omissions_reject_a_closed_end_of_a_stack";
+  run_mbt(SPEC, walks("mutantStepClosesTheEndOfAStack"), test, rejects_a_closed_end_of_a_stack);
+}
+
+#[test]
+#[ignore = "runs quint for model-based testing; executed by the quint CI job"]
+fn layered_omissions_reject_a_value_below_the_own_entry() {
+  let test = "layered_omission_mbt_test::layered_omissions_reject_a_value_below_the_own_entry";
+  run_mbt(SPEC, walks("mutantStepReadsBelowItsOwnEntry"), test, rejects_a_value_below_the_own_entry);
+}
+
+#[test]
+#[ignore = "runs quint for model-based testing; executed by the quint CI job"]
+fn layered_omissions_reject_a_forgotten_read_object() {
+  let test = "layered_omission_mbt_test::layered_omissions_reject_a_forgotten_read_object";
+  run_mbt(SPEC, walks("mutantStepForgetsAReadObject"), test, rejects_a_forgotten_read_object);
 }

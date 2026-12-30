@@ -13,7 +13,10 @@
     "config-layered-omission-hiding-a-lost-entry",
     "config-layered-omission-settling-a-cycle",
     "config-layered-omission-forgetting-a-replaced-value",
-    "config-layered-omission-forgiving-a-required-cycle"
+    "config-layered-omission-forgiving-a-required-cycle",
+    "config-layered-omission-closing-the-end-of-a-stack",
+    "config-layered-omission-reading-below-its-own-entry",
+    "config-layered-omission-forgetting-a-read-object"
   ],
   "test": "layered_omission_mbt_test::layered_omissions_match_quint_spec"
 }
