@@ -182,6 +182,16 @@ fn a_replacing_object_keeps_the_values_that_the_document_has() {
   assert_outcomes(without_env, &rows);
 }
 
+/// `h` hides the object below it, so `g.c` has no other definition.
+#[test]
+fn a_replacing_object_does_not_keep_a_value_that_is_hidden() {
+  let rows = [
+    ("g = {c = 2}, g = ${?h}, h = 1, g.c = ${?g.c}", r#"{"g":{"c":"GC"},"h":1}"#),
+    ("g = {c = 2}, g = ${?h}, h = {z = 1}, g.c = ${?g.c}", r#"{"g":{"c":2,"z":1},"h":{"z":1}}"#),
+  ];
+  assert_outcomes(with_env, &rows);
+}
+
 #[test]
 fn an_object_that_is_evaluated_again_forgets_what_its_entries_gave_before() {
   assert_outcomes(

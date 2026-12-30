@@ -93,24 +93,27 @@ impl Resolver<'_> {
     passes_over
   }
 
-  /// Whether a layer of `field` below the current one defines the entry at `path`. Only the layers with a reference on
-  /// the way need a lookup.
+  /// Whether a layer of `field` below the current one defines the entry at `path`. The layers from the first
+  /// reference on need a lookup, because its value can hide the ones below it.
   fn is_defined_below(&mut self, field: &[String], path: &[String]) -> bool {
     let Some(current) = self.active_layers.iter().rev().find(|layer| layer.field == field) else {
       return false;
     };
-    let mut with_references = Vec::new();
-    for layer in &current.below {
+    let mut from_reference = Vec::new();
+    for (index, layer) in current.below.iter().enumerate() {
       match written_entry(layer, &path[field.len()..]) {
         | None => {},
-        | Some(ConfigValue::Unresolved(_)) => with_references.push(layer.clone()),
+        | Some(ConfigValue::Unresolved(_)) => {
+          from_reference = current.below[index..].to_vec();
+          break;
+        },
         | Some(_) => return true,
       }
     }
-    if with_references.is_empty() || replace(&mut self.is_probing, true) {
+    if from_reference.is_empty() || replace(&mut self.is_probing, true) {
       return false;
     }
-    let is_defined = self.is_defined_in_layers(&with_references, path, field.len());
+    let is_defined = self.is_defined_in_layers(&from_reference, path, field.len());
     self.is_probing = false;
     is_defined
   }
@@ -216,6 +219,12 @@ impl Resolver<'_> {
       });
       found.is_none()
     })
+  }
+
+  /// Whether the final value of the field at `path` is known and is no object.
+  pub(super) fn is_known_as_non_object(&self, path: &ConfigPath) -> bool {
+    let known = self.memo.get(path).map(|known| &known.slot);
+    matches!(known, Some(ResolvedSlot::Value(value)) if !matches!(value, ConfigValue::Object(_) | ConfigValue::Unresolved(_)))
   }
 
   /// Whether an object around `path` has replaced a value of another kind. Only told with an environment.

@@ -618,7 +618,8 @@ impl Resolver<'_> {
           && self.visibility(&path, self.chain.start()).reads_final_value()
           && self.is_gone(&ConfigPath::from_segments(path.clone())?)
         {
-          return Ok(Some(ExtractOutcome::MissingInObject));
+          let is_hidden = self.is_known_as_non_object(sub_path);
+          return Ok(Some(if is_hidden { ExtractOutcome::HiddenByNonObject } else { ExtractOutcome::MissingInObject }));
         }
         let found = self.extract_path(&raw_sub, &path, sub_path.len(), seen_links)?;
         let place = self.visibility(sub_path.segments(), self.chain.start()).looks_back_from();
