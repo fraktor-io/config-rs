@@ -248,17 +248,17 @@ fn merge_objects_iter(winner: &ConfigObject, fallback: &ConfigObject) -> ConfigO
         | MergeDecision::KeepAbsent => {},
         | MergeDecision::KeepWinner => {
           if let Some(val) = w_val {
-            frame.out.insert(key.to_string(), val.clone());
+            let _ = frame.out.insert(key.to_string(), val.clone());
           }
         },
         | MergeDecision::CloseWinner => {
           if let Some(val) = w_val {
-            frame.out.insert(key.to_string(), val.with_ignores_fallbacks());
+            let _ = frame.out.insert(key.to_string(), val.with_ignores_fallbacks());
           }
         },
         | MergeDecision::TakeFallback => {
           if let Some(val) = f_val {
-            frame.out.insert(key.to_string(), val.clone());
+            let _ = frame.out.insert(key.to_string(), val.clone());
           }
         },
         | MergeDecision::MergeObjects => {
@@ -269,7 +269,7 @@ fn merge_objects_iter(winner: &ConfigObject, fallback: &ConfigObject) -> ConfigO
         },
         | MergeDecision::DelayMerge => {
           if let (Some(w), Some(f)) = (w_val, f_val) {
-            frame.out.insert(key.to_string(), delay_merge(w.clone(), f.clone()));
+            let _ = frame.out.insert(key.to_string(), delay_merge(w.clone(), f.clone()));
           }
         },
       }
@@ -283,7 +283,7 @@ fn merge_objects_iter(winner: &ConfigObject, fallback: &ConfigObject) -> ConfigO
       return merged;
     };
     if let Some(pk) = parent.pending_key.take() {
-      parent.out.insert(pk, ConfigValue::Object(merged));
+      let _ = parent.out.insert(pk, ConfigValue::Object(merged));
     }
   }
 }

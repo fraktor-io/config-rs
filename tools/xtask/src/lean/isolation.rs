@@ -122,7 +122,7 @@ mod tests {
     fs::create_dir_all(copy.join("ToolB")).unwrap();
     fs::write(copy.join("ToolB.lean"), "import ToolB.Funs\n").unwrap();
     for file in ["Funs.lean", "Template.lean", "Axioms.lean"] {
-      fs::copy(root.join("tools/lean/product/ConfigA").join(file), copy.join("ToolB").join(file)).unwrap();
+      let _ = fs::copy(root.join("tools/lean/product/ConfigA").join(file), copy.join("ToolB").join(file)).unwrap();
     }
   }
 

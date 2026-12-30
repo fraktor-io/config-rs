@@ -34,7 +34,8 @@ impl ReleaseManifest {
     let layers = plan::layers(metadata)?;
     let mut crates = BTreeMap::new();
     for name in layers.iter().flatten() {
-      crates.insert(name.clone(), Sha256Hex::of_file(&crates_dir.join(archive_name(name, &version.to_string())))?);
+      let _ =
+        crates.insert(name.clone(), Sha256Hex::of_file(&crates_dir.join(archive_name(name, &version.to_string())))?);
     }
     let manifest =
       Self { version: version.to_string(), lockfile_sha256: Sha256Hex::of_file(lockfile)?, layers, crates };
@@ -50,7 +51,7 @@ impl ReleaseManifest {
 
   /// The names become file names and command arguments, so only the crates of this repository are accepted.
   fn check_shape(&self) -> Result<()> {
-    self.version.parse::<Version>()?;
+    let _: Version = self.version.parse()?;
     let ordered: Vec<&String> = self.ordered().collect();
     let unique: BTreeSet<&String> = ordered.iter().copied().collect();
     if ordered.is_empty() || unique.len() != ordered.len() || !unique.iter().copied().eq(self.crates.keys()) {
@@ -191,11 +192,11 @@ mod tests {
     let digest = Sha256Hex::of_bytes(b"x");
     let mut foreign = good.clone();
     foreign.layers.push(vec!["../evil".to_owned()]);
-    foreign.crates.insert("../evil".to_owned(), digest);
+    let _ = foreign.crates.insert("../evil".to_owned(), digest);
     let mut repeated = good.clone();
     repeated.layers.push(vec!["fraktor-config-port".to_owned()]);
     let mut unlisted = good;
-    unlisted.layers.pop();
+    let _ = unlisted.layers.pop();
     for bad in [foreign, repeated, unlisted] {
       let path = dir.join("bad.json");
       bad.save(&path).unwrap();

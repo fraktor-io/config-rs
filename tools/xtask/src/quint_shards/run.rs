@@ -81,10 +81,10 @@ pub fn run(root: &Path, id: ShardId) -> Result<()> {
 /// `cargo test` for the ignored tests of `scope`: those named in `tests`, or all of them when it is empty.
 fn replay_command(root: &Path, scope: &[&str], tests: &[&str]) -> Command {
   let mut command = Command::new("cargo");
-  command.current_dir(root).env("FRAKTOR_MBT_MODE", "live").args(["test", "--locked"]).args(scope);
-  command.args(["--", "--ignored"]);
+  let _ = command.current_dir(root).env("FRAKTOR_MBT_MODE", "live").args(["test", "--locked"]).args(scope);
+  let _ = command.args(["--", "--ignored"]);
   if !tests.is_empty() {
-    command.arg("--exact").args(tests);
+    let _ = command.arg("--exact").args(tests);
   }
   command
 }

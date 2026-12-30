@@ -34,7 +34,7 @@ fn step_script(name: &str) -> String {
 /// Runs a script as the workflow does: bash with `errexit` and `pipefail`.
 fn bash(script: &str, env: &[(&str, &str)]) -> bool {
   let mut command = Command::new("bash");
-  command.args(["--noprofile", "--norc", "-eo", "pipefail", "-c", script]).envs(env.iter().copied());
+  let _ = command.args(["--noprofile", "--norc", "-eo", "pipefail", "-c", script]).envs(env.iter().copied());
   command.output().unwrap().status.success()
 }
 

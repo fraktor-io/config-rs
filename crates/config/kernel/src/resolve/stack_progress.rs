@@ -65,11 +65,11 @@ fn collect_lost(
     path.push(key.clone());
     match (value, resolved.get(key)) {
       | (_, None) => {
-        lost.insert(path.clone());
+        let _ = lost.insert(path.clone());
       },
       | (ConfigValue::Object(inner), Some(ConfigValue::Object(resolved))) => collect_lost(inner, resolved, path, lost),
       | _ => {},
     }
-    path.pop();
+    let _ = path.pop();
   }
 }

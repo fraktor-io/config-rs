@@ -91,7 +91,7 @@ fn replay_walk(trace: &ConfigValue, seen: &mut BTreeSet<String>) -> Result<(), M
     if actual != expected {
       return Err(Mismatch { document, expected: expected.to_owned(), actual });
     }
-    seen.insert(document);
+    let _ = seen.insert(document);
   }
   Ok(())
 }

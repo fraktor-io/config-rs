@@ -49,7 +49,7 @@ impl Resolver<'_> {
       self.private_omissions += u64::from(omission.is_private());
     }
     if slot.is_memoized(is_final) {
-      self.memo.insert(path.clone(), Remembered::new(slot.clone(), path, definition.clone(), omission));
+      let _ = self.memo.insert(path.clone(), Remembered::new(slot.clone(), path, definition.clone(), omission));
     }
   }
 
@@ -82,7 +82,7 @@ impl Resolver<'_> {
     let passes_over = self.omissions.passes_over(is_gone, self.settled.get(path).copied());
     if self.omissions.is_shared() {
       if !self.settled.contains_key(path) {
-        self.settled.insert(path.clone(), passes_over);
+        let _ = self.settled.insert(path.clone(), passes_over);
         if !passes_over {
           self.note_cycle(path);
         }
@@ -167,7 +167,7 @@ impl Resolver<'_> {
     let followed = self.followed.len();
     let is_around = |stack: &&mut StackProgress| stack.followed < followed && stack.is_around(path.segments());
     if let Some(stack) = self.stacks.iter_mut().rev().find(is_around) {
-      stack.read.insert(path.clone(), (written.clone(), resolved.clone()));
+      let _ = stack.read.insert(path.clone(), (written.clone(), resolved.clone()));
     }
   }
 
@@ -179,7 +179,7 @@ impl Resolver<'_> {
     if known != written || self.replacing.contains(&stack.field) {
       return None;
     }
-    self.unsure_objects.insert(stack.field.clone());
+    let _ = self.unsure_objects.insert(stack.field.clone());
     Some(resolved.clone())
   }
 
@@ -216,7 +216,7 @@ impl Resolver<'_> {
     };
     if !stack.has_merged {
       for path in stack.cycled {
-        self.settled.remove(&path);
+        let _ = self.settled.remove(&path);
       }
     }
     stack.has_replaced
@@ -270,7 +270,7 @@ impl Resolver<'_> {
           let field = &path[..=index];
           if !has_replaced && !self.replacing.contains(field) {
             if self.follows_nothing_inside(field) && !self.is_evaluated_below(path) {
-              self.unsure_objects.insert(field.to_vec());
+              let _ = self.unsure_objects.insert(field.to_vec());
             }
             return false;
           }

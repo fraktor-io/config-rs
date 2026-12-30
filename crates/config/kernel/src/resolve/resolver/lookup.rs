@@ -286,7 +286,7 @@ impl Resolver<'_> {
     let depth = self.active_layers.len();
     self.walks.push(PathWalk::new(depth));
     let result = self.in_scope(self.scope.walk(depth), read);
-    self.walks.pop();
+    let _ = self.walks.pop();
     result
   }
 
@@ -639,7 +639,7 @@ impl Resolver<'_> {
     let outcome = self.extract_below_substitution(reference, rest, seen_links);
     let holds_everywhere = self.walk_cut.end_visit(self.active_layers.len());
     self.walk_cut = around.join(self.walk_cut);
-    seen_links.pop();
+    let _ = seen_links.pop();
     let (place, value, exhausted, lower) = match outcome? {
       | Some(ExtractOutcome::Found(value, exhausted)) => {
         let entry = [sub_path.segments(), rest].concat();

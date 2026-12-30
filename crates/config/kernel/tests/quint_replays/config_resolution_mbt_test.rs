@@ -106,15 +106,15 @@ fn build_hocon(
     if fb_kind.get(key).map(String::as_str) == Some("lit") {
       doc.push_str(&format!("{key} = \"fb_{key}\"\n"));
     }
-    match kind.get(key).map(String::as_str).unwrap_or("absent") {
+    match kind.get(key).map_or("absent", String::as_str) {
       | "absent" => {},
       | "lit" => doc.push_str(&format!("{key} = \"top_{key}\"\n")),
       | "req" => {
-        let t = target.get(key).map(String::as_str).unwrap_or("m");
+        let t = target.get(key).map_or("m", String::as_str);
         doc.push_str(&format!("{key} = ${{{t}}}\n"));
       },
       | "opt" => {
-        let t = target.get(key).map(String::as_str).unwrap_or("m");
+        let t = target.get(key).map_or("m", String::as_str);
         doc.push_str(&format!("{key} = ${{?{t}}}\n"));
       },
       | other => panic!("unexpected kind `{other}`"),
@@ -314,7 +314,7 @@ fn replay_traces(traces: &[ConfigValue]) -> Result<usize, Mismatch> {
             } else {
               "absent"
             };
-            let expected_state = expected_resolved.get(key).map(String::as_str).unwrap_or("absent");
+            let expected_state = expected_resolved.get(key).map_or("absent", String::as_str);
             if actual_state != expected_state {
               return Err(Mismatch {
                 trace_index,
@@ -767,7 +767,7 @@ fn replay_list_traces(traces: &[ConfigValue]) -> Result<BTreeSet<(String, String
           actual,
         });
       }
-      seen.insert((reference["name"].clone(), actual));
+      let _ = seen.insert((reference["name"].clone(), actual));
     }
   }
   Ok(seen)
@@ -890,7 +890,7 @@ fn replay_path_traces(traces: &[ConfigValue]) -> Result<BTreeSet<(String, String
           return Err(Mismatch { trace_index, step_index, action: action.to_owned(), field, expected, actual });
         }
       }
-      seen.insert((reference["name"].clone(), reference["outcome"].clone()));
+      let _ = seen.insert((reference["name"].clone(), reference["outcome"].clone()));
     }
   }
   Ok(seen)
@@ -1027,9 +1027,9 @@ fn replay_entry_traces(traces: &[ConfigValue]) -> Result<EntryCoverage, Mismatch
       }
       let outcome = expect("xs");
       if shape == "object" && start == "b.l" && mark == "?" && outcome == "cycle" {
-        seen.required_operand.insert(has_lower);
+        let _ = seen.required_operand.insert(has_lower);
       }
-      seen.outcomes.insert((shape.clone(), start.clone(), outcome));
+      let _ = seen.outcomes.insert((shape.clone(), start.clone(), outcome));
     }
   }
   Ok(seen)
@@ -1169,7 +1169,7 @@ fn replay_stacks_traces(traces: &[ConfigValue]) -> Result<BTreeSet<(String, bool
           return Err(Mismatch { trace_index, step_index, action: action.to_owned(), field, expected, actual });
         }
       }
-      seen.insert((route.clone(), has_others));
+      let _ = seen.insert((route.clone(), has_others));
     }
   }
   Ok(seen)
@@ -1340,7 +1340,7 @@ fn replay_copies_traces(traces: &[ConfigValue]) -> Result<BTreeSet<(String, Stri
           return Err(Mismatch { trace_index, step_index, action: action.to_owned(), field, expected, actual });
         }
       }
-      seen.insert((route.clone(), start.clone(), is_deep));
+      let _ = seen.insert((route.clone(), start.clone(), is_deep));
     }
   }
   Ok(seen)
@@ -1361,7 +1361,7 @@ fn config_resolution_matches_copied_appends() {
     for route in ["chain", "hops", "loop", "inner"] {
       walks.extend(["", "0", "zz"].map(|start| (route.to_owned(), start.to_owned(), is_deep)));
     }
-    walks.insert(("above".to_owned(), String::new(), is_deep));
+    let _ = walks.insert(("above".to_owned(), String::new(), is_deep));
   }
   assert_eq!(seen, walks);
 }
@@ -1515,7 +1515,7 @@ fn replay_environment_traces(traces: &[ConfigValue]) -> Result<BTreeSet<(String,
           actual,
         });
       }
-      seen.insert((reference["name"].clone(), actual));
+      let _ = seen.insert((reference["name"].clone(), actual));
     }
   }
   Ok(seen)
@@ -1786,7 +1786,7 @@ fn replay_whole_value_traces(traces: &[ConfigValue]) -> Result<BTreeSet<(String,
           });
         }
       }
-      seen.insert((name.clone(), start.clone(), has_literal));
+      let _ = seen.insert((name.clone(), start.clone(), has_literal));
     }
   }
   Ok(seen)

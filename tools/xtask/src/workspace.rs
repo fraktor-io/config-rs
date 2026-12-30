@@ -70,7 +70,7 @@ impl Dependency {
 impl Metadata {
   pub fn load(manifest_path: &Path) -> Result<Self> {
     let mut command = Command::new("cargo");
-    command.args(["metadata", "--no-deps", "--format-version", "1", "--manifest-path"]).arg(manifest_path);
+    let _ = command.args(["metadata", "--no-deps", "--format-version", "1", "--manifest-path"]).arg(manifest_path);
     Self::parse(&process::capture_text(&mut command)?)
   }
 

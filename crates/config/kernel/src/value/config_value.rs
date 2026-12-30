@@ -347,8 +347,8 @@ impl ConfigValue {
     for (key, value) in obj.entries() {
       path.push(key.clone());
       let copy = value.clone().copied_from(path)?;
-      path.pop();
-      entries.insert(key.clone(), copy);
+      let _ = path.pop();
+      let _ = entries.insert(key.clone(), copy);
     }
     Ok(Self::Object(obj.with_entries(entries)))
   }

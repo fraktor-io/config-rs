@@ -58,7 +58,7 @@ fn collect_leaves(object: &ConfigObject, prefix: &str, leaves: &mut Tree) {
     match value {
       | ConfigValue::Object(child) if !child.is_empty() => collect_leaves(child, &format!("{path}/"), leaves),
       | ConfigValue::String(text, _) => {
-        leaves.insert(path, text.clone());
+        let _ = leaves.insert(path, text.clone());
       },
       | other => panic!("expected a string or nonempty object at {path}, got {other:?}"),
     }
@@ -80,7 +80,7 @@ fn replay(traces: &[ConfigValue]) -> Result<usize, Mismatch> {
     for (step, snapshot) in extract_states(trace).iter().enumerate() {
       let state = member(snapshot, "state");
       let mut env = variables(state);
-      seen.insert(env.0.clone());
+      let _ = seen.insert(env.0.clone());
       // EnvProvider permits either enumeration order, including a parent after its children.
       for _ in 0..2 {
         let overrides = Config::from_env_overrides(&env).expect("valid environment");

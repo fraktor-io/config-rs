@@ -32,7 +32,7 @@ pub fn get(url: &str, headers: &[&str]) -> Result<Response> {
   let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_nanos());
   let path = std::env::temp_dir().join(format!("xtask-http-{}-{nanos}", std::process::id()));
   // Never write through a file or a link that somebody else put there.
-  File::create_new(&path).map_err(|error| Error::at_path(&path, error))?;
+  drop(File::create_new(&path).map_err(|error| Error::at_path(&path, error))?);
   let result = request(url, headers, &path).and_then(|response| {
     let body = fs::read(&path).map_err(|error| Error::at_path(&path, error))?;
     Ok(Response { body, ..response })
@@ -43,13 +43,13 @@ pub fn get(url: &str, headers: &[&str]) -> Result<Response> {
 
 fn request(url: &str, headers: &[&str], output: &Path) -> Result<Response> {
   let mut command = Command::new("curl");
-  command.args(["--silent", "--show-error", "--proto", "=https", "--tlsv1.2", "--user-agent", USER_AGENT]);
-  command.args(["--connect-timeout", "30", "--speed-limit", "1000", "--speed-time", "60"]);
-  command.args(["--retry", "3", "--write-out", "%{http_code} %{redirect_url}"]);
+  let _ = command.args(["--silent", "--show-error", "--proto", "=https", "--tlsv1.2", "--user-agent", USER_AGENT]);
+  let _ = command.args(["--connect-timeout", "30", "--speed-limit", "1000", "--speed-time", "60"]);
+  let _ = command.args(["--retry", "3", "--write-out", "%{http_code} %{redirect_url}"]);
   for header in headers {
-    command.args(["--header", header]);
+    let _ = command.args(["--header", header]);
   }
-  command.arg("--output").arg(output).args(["--", url]);
+  let _ = command.arg("--output").arg(output).args(["--", url]);
   parse(&process::capture_text(&mut command)?).ok_or_else(|| Error::new(format!("{url}: unreadable curl output")))
 }
 

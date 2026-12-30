@@ -88,7 +88,7 @@ pub(super) fn object_of(variables: &[EnvVariable], depth: usize) -> ConfigObject
       let last = &ending[ending.len() - 1];
       env_string(&last.name, last.value.clone())
     };
-    entries.insert(same_key[0].path.segments()[depth].clone(), value);
+    let _ = entries.insert(same_key[0].path.segments()[depth].clone(), value);
   }
   ConfigObject::new(entries, Origin::env_variables())
 }

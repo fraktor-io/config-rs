@@ -24,10 +24,10 @@ pub fn layers(metadata: &Metadata) -> Result<Layers> {
       (needs.entry(&package.name).or_default(), test_needs.entry(&package.name).or_default());
     for dependency in package.dependencies.iter().filter(|dependency| names.contains(dependency.name.as_str())) {
       if !dependency.is_dev() {
-        needed.insert(&dependency.name);
+        let _ = needed.insert(&dependency.name);
       } else if dependency.req != "*" {
         // Cargo drops a dev-dependency that has only a path from the published manifest.
-        needed_by_tests.insert(&dependency.name);
+        let _ = needed_by_tests.insert(&dependency.name);
       }
     }
   }
@@ -47,7 +47,7 @@ pub fn layers(metadata: &Metadata) -> Result<Layers> {
         fail!("{} cannot follow their dev-dependencies", waiting.join(", "));
       };
       let name = waiting.remove(next);
-      published.insert(name);
+      let _ = published.insert(name);
       layer.push(name.to_owned());
     }
     layers.push(layer);

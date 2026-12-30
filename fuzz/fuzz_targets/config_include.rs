@@ -50,7 +50,7 @@ impl Documents {
     for name in target.split('/') {
       match name {
         | ".." => {
-          names.pop()?;
+          let _ = names.pop()?;
         },
         | "" | "." => {},
         | _ => names.push(name),

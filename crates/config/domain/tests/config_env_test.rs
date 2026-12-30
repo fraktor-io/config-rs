@@ -97,7 +97,7 @@ fn expected_key(rest: &str) -> Result<Option<Vec<u8>>, MangleError> {
     run = 0;
     key.push(character);
   }
-  key.pop();
+  let _ = key.pop();
   Ok(Some(key.into_bytes()))
 }
 

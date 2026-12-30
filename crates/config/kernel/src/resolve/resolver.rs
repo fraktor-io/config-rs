@@ -215,7 +215,7 @@ impl Resolver<'_> {
     });
     let result = self.resolve_in_order(obj, ordered, prefix, use_memo);
     if is_closed {
-      self.closed_objects.pop();
+      let _ = self.closed_objects.pop();
     }
     result
   }
@@ -243,9 +243,9 @@ impl Resolver<'_> {
         },
         | _ => self.resolve_entry_value(&path, value, prefix, use_memo)?,
       };
-      prefix.pop();
+      let _ = prefix.pop();
       if let ResolvedSlot::Value(resolved) = slot {
-        out.insert(key.clone(), resolved);
+        let _ = out.insert(key.clone(), resolved);
       } else if use_memo && self.env.is_some() && self.memo.contains_key(&path) {
         omitted.push(path);
       }
@@ -349,7 +349,7 @@ impl Resolver<'_> {
     }
     self.push_node(visit)?;
     let result = self.in_chain(chain, |resolver| resolver.eval_value(path, value, use_memo));
-    self.pop_node(visit);
+    let _ = self.pop_node(visit);
     result
   }
 
@@ -421,7 +421,7 @@ impl Resolver<'_> {
       resolver
         .in_chain(resolver.chain.enter_object(depth), |resolver| resolver.resolve_entries(obj, &mut prefix, use_memo))
     });
-    self.entered.pop();
+    let _ = self.entered.pop();
     self.carriers = around;
     let resolved = resolved?;
     self.know_entry(current_path, obj, &resolved);
@@ -493,7 +493,7 @@ impl Resolver<'_> {
       })
     });
     if is_entered {
-      self.pop_node(node_id);
+      let _ = self.pop_node(node_id);
     } else if matches!(result, Ok(ResolvedSlot::Omitted)) && self.ends_copy_of(node_id) == CopiedEntry::ClosesCycle {
       self.cut(node_id);
       return Err(ConfigError::Cycle { chain: self.build_cycle_chain(node_id) });
@@ -608,7 +608,7 @@ impl Resolver<'_> {
         }
       })
     });
-    self.followed.pop();
+    let _ = self.followed.pop();
     self.reference_visits = reference_visits;
     if is_entered_again {
       return match result {
@@ -647,7 +647,8 @@ impl Resolver<'_> {
       | Err(ConfigError::Cycle { chain })
         if !optional && narrowed.is_some_and(|place| self.is_reached_by_look_back(place)) =>
       {
-        self.close_required_cycle(target_id, reference);
+        // Only records the required cycle. The chain that was met is the error.
+        let _ = self.close_required_cycle(target_id, reference);
         Err(ConfigError::Cycle { chain })
       },
       | Err(err) => Err(err),
@@ -795,7 +796,7 @@ impl Resolver<'_> {
       && !is_followed
       && !self.is_in_replacing_object(reference.target().segments())
     {
-      self.required_cycle.get_or_insert_with(|| unresolved_error(reference));
+      let _ = self.required_cycle.get_or_insert_with(|| unresolved_error(reference));
     }
     ConfigError::Cycle { chain: self.build_cycle_chain(target_id) }
   }
@@ -885,7 +886,7 @@ impl Resolver<'_> {
     self.reserve_layer()?;
     self.active_layers.push(ActiveLayer::of_stack(field, layers, index, self.scope));
     let result = read(self);
-    self.active_layers.pop();
+    let _ = self.active_layers.pop();
     result
   }
 
@@ -1061,7 +1062,7 @@ impl Resolver<'_> {
     }
     let id = u32::try_from(self.id_paths.len()).unwrap_or(u32::MAX);
     self.id_paths.push(path.clone());
-    self.visit_ids.insert(visit, id);
+    let _ = self.visit_ids.insert(visit, id);
     id
   }
 

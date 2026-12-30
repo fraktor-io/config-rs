@@ -75,7 +75,7 @@ fn in_child(test: &str, directory: &Path, variables: &[(&str, &str)], body: impl
     return body();
   }
   let mut child = Command::new(env::current_exe().expect("the path of this test"));
-  child.args(["--exact", test, "--nocapture", "--include-ignored"]).env(CHILD, "1");
+  let _ = child.args(["--exact", test, "--nocapture", "--include-ignored"]).env(CHILD, "1");
   let output = child.current_dir(directory).envs(variables.iter().copied()).output().expect("run the child process");
   let report = [output.stdout, output.stderr].map(|text| String::from_utf8_lossy(&text).into_owned()).concat();
   assert!(output.status.success() && report.contains("1 passed"), "{report}");
