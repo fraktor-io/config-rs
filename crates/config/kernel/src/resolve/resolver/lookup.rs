@@ -688,10 +688,13 @@ impl Resolver<'_> {
       | Lookup::NotAtInclude => Ok(None),
       | Lookup::Unresolvable => Ok(Some(ExtractOutcome::Unresolvable)),
       | Lookup::ClosesCycle => Ok(Some(ExtractOutcome::ClosesCycle)),
-      | Lookup::LeadsBack { place, .. } => Ok(Some(ExtractOutcome::LeadsBack(place, None))),
-      | Lookup::Missing if reference.optional => Ok(Some(ExtractOutcome::MissingInObject)),
-      | Lookup::Missing if self.options.allow_unresolved() => Ok(Some(ExtractOutcome::Unresolvable)),
-      | Lookup::Missing => Err(unresolved_error(reference)),
+      | Lookup::LeadsBack { place, is_entry: false } => Ok(Some(ExtractOutcome::LeadsBack(place, None))),
+      // The path goes on with `rest`, so it is this reference that leads back to the entry and has no value.
+      | Lookup::Missing | Lookup::LeadsBack { .. } if reference.optional => Ok(Some(ExtractOutcome::MissingInObject)),
+      | Lookup::Missing | Lookup::LeadsBack { .. } if self.options.allow_unresolved() => {
+        Ok(Some(ExtractOutcome::Unresolvable))
+      },
+      | Lookup::Missing | Lookup::LeadsBack { .. } => Err(unresolved_error(reference)),
       // What this lookup has read to its end is another path than the one that goes on with `rest`.
       | Lookup::Tree(raw_sub) | Lookup::Environment(raw_sub) => {
         let sub_path = reference.target();

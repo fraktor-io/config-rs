@@ -99,11 +99,17 @@ fn a_path_that_leads_back_to_its_own_entry_closes_the_cycle() {
     ("a.x = ${?b.x}, b = ${?a}", r#"{"a":{},"b":{}}"#),
     ("a.x = ${b.x}, b = ${a}", "unresolved"),
     ("a.x = ${?b.x}, b = ${a}, b = {y = 1}", r#"{"a":{},"b":{"y":1}}"#),
+    // The path goes on after `${?b.y}`, so that reference is the missing one, and a required one fails.
+    ("a.y = ${?b.x}, b = ${a}, b.x = {}, b = ${?b.y}", r#"{"a":{"y":{}},"b":{"x":{},"y":{}}}"#),
+    ("a.y = ${?b.x}, b = ${a}, b.x = {}, b = ${b.y}", "unresolved"),
+    ("a.y = ${?b.x}, b.x = ${a}, b = ${b.x}, b.x = {}, b = ${b.y}", "unresolved"),
     // The higher layer has to be resolved first.
     ("a.x = ${?b.x}, b.x = {y = 1}, b = ${?a}, b.x = {z = ${?u}}", r#"{"a":{},"b":{"x":{"y":1}}}"#),
     // A concatenation has a value only as a whole.
     ("a.x = ${?b.x}, b.x = 1, b = ${?a} {y = 1}", r#"{"a":{"x":1},"b":{"x":1,"y":1}}"#),
     ("a.x = ${?b.x}, b.x = [1], b = ${?a}, b.x = ${?u} [2]", r#"{"a":{"x":[2]},"b":{"x":[2]}}"#),
+    // Here the concatenation is a layer of `b.x`, and the entry is no part of it.
+    ("a.x = ${?b.x}, b.x = ${?u} [2], b.x = ${?u}, b = ${?a}", r#"{"a":{},"b":{"x":[2]}}"#),
   ];
   assert_outcomes(with_env, &rows);
   assert_outcomes(without_env, &rows);
