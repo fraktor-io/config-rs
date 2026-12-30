@@ -15,6 +15,8 @@ pub(super) struct StackProgress {
   pub(super) has_object_above: bool,
   /// Whether two objects of the stack have merged.
   pub(super) has_merged: bool,
+  /// Whether an object of the stack stands above a value of another kind.
+  pub(super) has_replaced: bool,
   /// The entries that were read while they were evaluated themselves.
   pub(super) cycled: Vec<ConfigPath>,
 }
@@ -27,6 +29,7 @@ impl StackProgress {
       lost: BTreeSet::new(),
       has_object_above: false,
       has_merged: false,
+      has_replaced: false,
       cycled: Vec::new(),
     }
   }

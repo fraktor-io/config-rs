@@ -66,25 +66,31 @@ impl Resolver<'_> {
   pub(super) fn entry_below(&mut self, place: usize, field: &[String]) -> Vec<ConfigValue> {
     let layer = &self.active_layers[place];
     let (depth, below) = (layer.field.len(), layer.below.clone());
-    let (has_failed, required_cycle) = (self.has_failed, self.required_cycle.take());
-    let outcome = self.in_walk(|resolver| resolver.extract_from_layers(&below, field, depth, &mut Vec::new()));
-    self.has_failed = has_failed;
-    self.required_cycle = required_cycle;
-    match outcome {
-      | Ok(ExtractOutcome::Found(ConfigValue::Unresolved(Unresolved::DelayedMerge(layers, _)), _)) => layers,
-      | Ok(ExtractOutcome::Found(only, _)) => vec![only],
+    match self.probe_layers(&below, field, depth) {
+      | Some(ExtractOutcome::Found(ConfigValue::Unresolved(Unresolved::DelayedMerge(layers, _)), _)) => layers,
+      | Some(ExtractOutcome::Found(only, _)) => vec![only],
       | _ => Vec::new(),
     }
   }
 
-  /// Whether `layers`, which stand at the first `depth` segments of `path`, have nothing there. A failure shows once they
-  /// are evaluated themselves.
-  pub(super) fn is_missing_in_layers(&mut self, layers: &[ConfigValue], path: &[String], depth: usize) -> bool {
+  /// What `layers`, which stand at the first `depth` segments of `path`, have there. A failure shows once they are
+  /// evaluated themselves.
+  fn probe_layers(&mut self, layers: &[ConfigValue], path: &[String], depth: usize) -> Option<ExtractOutcome> {
     let (has_failed, required_cycle) = (self.has_failed, self.required_cycle.take());
     let outcome = self.in_walk(|resolver| resolver.extract_from_layers(layers, path, depth, &mut Vec::new()));
     self.has_failed = has_failed;
     self.required_cycle = required_cycle;
-    matches!(outcome, Ok(ExtractOutcome::MissingInObject))
+    outcome.ok()
+  }
+
+  /// Whether `layers` are objects without an entry at `path`. They stand at its first `depth` segments.
+  pub(super) fn is_missing_in_layers(&mut self, layers: &[ConfigValue], path: &[String], depth: usize) -> bool {
+    matches!(self.probe_layers(layers, path, depth), Some(ExtractOutcome::MissingInObject))
+  }
+
+  /// Whether one of `layers` defines the entry at `path`. They stand at its first `depth` segments.
+  pub(super) fn is_defined_in_layers(&mut self, layers: &[ConfigValue], path: &[String], depth: usize) -> bool {
+    matches!(self.probe_layers(layers, path, depth), Some(ExtractOutcome::Found(..)))
   }
 
   /// What a reference reads that looks back from the layer at `place`: the lower layers of the field, and below
@@ -471,6 +477,7 @@ impl Resolver<'_> {
       | Err(ConfigError::Cycle { chain })
         if !self.has_failed && decide_cycle(reference.optional, target, &chain) == CycleVerdict::OmitLink =>
       {
+        self.required_cycle = None;
         Ok(ExtractOutcome::MissingInObject)
       },
       | Err(err) => Err(err),

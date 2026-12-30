@@ -93,6 +93,36 @@ impl Resolver<'_> {
     passes_over
   }
 
+  /// Whether a layer of `field` below the current one defines the entry at `path`. Only the layers with a reference on
+  /// the way need a lookup.
+  fn is_defined_below(&mut self, field: &[String], path: &[String]) -> bool {
+    let Some(current) = self.active_layers.iter().rev().find(|layer| layer.field == field) else {
+      return false;
+    };
+    let mut with_references = Vec::new();
+    for layer in &current.below {
+      match written_entry(layer, &path[field.len()..]) {
+        | None => {},
+        | Some(ConfigValue::Unresolved(_)) => with_references.push(layer.clone()),
+        | Some(_) => return true,
+      }
+    }
+    if with_references.is_empty() || replace(&mut self.is_probing, true) {
+      return false;
+    }
+    let is_defined = self.is_defined_in_layers(&with_references, path, field.len());
+    self.is_probing = false;
+    is_defined
+  }
+
+  /// Forgets what the entries of `field` have given, because the object around them is evaluated again.
+  pub(super) fn forget_entries(&mut self, field: &[String]) {
+    let is_kept = |path: &ConfigPath| path.len() <= field.len() || !path.segments().starts_with(field);
+    self.memo.retain(|path, _| is_kept(path));
+    self.settled.retain(|path, _| is_kept(path));
+    self.gone.retain(is_kept);
+  }
+
   /// Whether a field inside the one at `path` is being evaluated.
   fn is_evaluated_below(&self, path: &[String]) -> bool {
     let mut visits = self.visit_stack.as_slice().iter().filter_map(|&id| self.id_paths.get(id as usize));
@@ -108,7 +138,11 @@ impl Resolver<'_> {
 
   /// Ends that layer, which is written as `definition` and has given `value`.
   pub(super) fn leave_stack_layer(&mut self, definition: &ConfigValue, value: &ConfigValue) {
-    let (Some(stack), ConfigValue::Object(resolved)) = (self.stacks.last_mut(), value) else {
+    let Some(stack) = self.stacks.last_mut() else {
+      return;
+    };
+    let ConfigValue::Object(resolved) = value else {
+      stack.has_replaced = stack.has_object_above && value.is_resolved();
       return;
     };
     let is_empty = match definition {
@@ -147,14 +181,18 @@ impl Resolver<'_> {
     }
   }
 
-  /// Ends the innermost merge stack. A cycle settles an entry for the readers after it only when objects have merged.
-  pub(super) fn leave_stack(&mut self) {
-    let Some(stack) = self.stacks.pop().filter(|stack| !stack.has_merged) else {
-      return;
+  /// Ends the innermost merge stack. A cycle settles an entry for the readers after it only when objects have merged. Tells
+  /// whether an object of the stack has replaced a value of another kind.
+  pub(super) fn leave_stack(&mut self) -> bool {
+    let Some(stack) = self.stacks.pop() else {
+      return false;
     };
-    for path in stack.cycled {
-      self.settled.remove(&path);
+    if !stack.has_merged {
+      for path in stack.cycled {
+        self.settled.remove(&path);
+      }
     }
+    stack.has_replaced
   }
 
   /// Whether the resolved object around `path` lacks it. Only told with an environment.
@@ -197,11 +235,24 @@ impl Resolver<'_> {
             }
             return false;
           }
-          return true;
+          return has_replaced || !self.is_defined_below(field, path);
         },
         | value => return has_replaced && value.is_some(),
       }
     }
     has_replaced
   }
+}
+
+/// What `layer` has at `rest`, or the reference on the way there.
+fn written_entry<'v>(layer: &'v ConfigValue, rest: &[String]) -> Option<&'v ConfigValue> {
+  let mut value = layer;
+  for key in rest {
+    match value {
+      | ConfigValue::Object(object) => value = object.get(key)?,
+      | ConfigValue::Unresolved(_) => return Some(value),
+      | _ => return None,
+    }
+  }
+  Some(value)
 }

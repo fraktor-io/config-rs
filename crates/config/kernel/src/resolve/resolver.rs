@@ -160,7 +160,7 @@ struct Resolver<'a> {
   replacing: BTreeSet<Vec<String>>,
   /// The fields that were taken for no such field before their merge stack was read to its end.
   unsure_objects: BTreeSet<Vec<String>>,
-  /// Whether the layers below a lost entry are being searched for it.
+  /// Whether the layers below an entry are being searched for it.
   is_probing: bool,
   /// The lookups that are under way, the outermost first.
   walks: Vec<PathWalk>,
@@ -475,6 +475,7 @@ impl Resolver<'_> {
     }
     let slot = match result {
       | Err(ConfigError::Cycle { chain }) if reading.ends_cycle(is_entered, self.is_omitted_in(&chain)) => {
+        self.required_cycle = None;
         return Ok(ResolvedSlot::Omitted);
       },
       | result => result?,
@@ -927,13 +928,12 @@ impl Resolver<'_> {
     let budget = self.budget;
     self.stacks.push(StackProgress::new(current_path.segments()));
     let result = self.eval_layers(current_path, layers, origin);
-    self.leave_stack();
-    let has_replaced =
-      matches!(&result, Ok(ResolvedSlot::Value(value)) if value.value_kind() == ValueKind::ClosedObject);
+    let has_replaced = self.leave_stack();
     let was_unsure = self.unsure_objects.remove(current_path.segments());
     // The entries were read before the value below the object was known. What they have cost does not count twice.
     if has_replaced && was_unsure && self.replacing.insert(current_path.segments().to_vec()) {
       self.budget = budget;
+      self.forget_entries(current_path.segments());
       return self.eval_delayed_merge(current_path, layers, origin);
     }
     result

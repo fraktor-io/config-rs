@@ -167,9 +167,10 @@ impl Origin {
     self.is_derived
   }
 
-  /// Whether both origins name the same place of the same line.
+  /// Whether both origins name the same place of the same document. Two documents that were parsed apart can have equal
+  /// origins.
   pub(crate) fn is_same_place(&self, other: &Self) -> bool {
-    self == other && self.offset == other.offset
+    Arc::ptr_eq(&self.source, &other.source) && self.line == other.line && self.offset == other.offset
   }
 
   pub(crate) fn offset(&self) -> usize {

@@ -34,9 +34,11 @@ fn outcome(result: Result<Config, ConfigError>) -> String {
 }
 
 fn with_env(hocon: &str) -> String {
-  outcome(
-    Config::parse_str(hocon).and_then(|config| config.resolve_with_env(ResolveOptions::default(), &NamedAfterPaths)),
-  )
+  resolve_with_env(hocon, ResolveOptions::default())
+}
+
+fn resolve_with_env(hocon: &str, options: ResolveOptions) -> String {
+  outcome(Config::parse_str(hocon).and_then(|config| config.resolve_with_env(options, &NamedAfterPaths)))
 }
 
 fn without_env(hocon: &str) -> String {
@@ -153,10 +155,45 @@ fn a_reference_reads_an_entry_of_an_object_that_has_replaced_a_value() {
   assert_outcomes(without_env, &rows);
 }
 
-/// The entries are evaluated a second time once `h` is known. The first time takes nothing from the expansion budget.
+/// The entries are evaluated a second time once `h` is known. One pass takes about 2000 steps, and only
+/// the second one counts.
 #[test]
 fn an_object_that_is_evaluated_again_stays_in_the_expansion_budget() {
-  let entries: String = (0..300).map(|index| format!(", p.a{index} = ${{?p.a{index}}}")).collect();
+  let entries: String = (0..40).map(|index| format!(", p.a{index} = ${{?p.a{index}}}")).collect();
   let hocon = format!("h = 1, p = ${{?h}}{entries}, p.d = ${{?p.d}}");
-  assert_eq!(with_env(&hocon), r#"{"h":1,"p":{"d":"PD"}}"#);
+  let options = ResolveOptions::default().with_max_steps(3000);
+  assert_eq!(resolve_with_env(&hocon, options), r#"{"h":1,"p":{"d":"PD"}}"#);
+}
+
+/// The jar stops with an internal error on the first three documents. `HOCON.md:614-622` lets the environment answer only
+/// when the configuration has no value.
+#[test]
+fn a_replacing_object_keeps_the_values_that_the_document_has() {
+  let rows = [
+    ("p = ${?h}, h = 1, p.d = 2, p.d = ${?p.d}", r#"{"h":1,"p":{"d":2}}"#),
+    ("p = ${?h}, h = 1, p = {d = 2}, p = {d = ${?p.d}}", r#"{"h":1,"p":{"d":2}}"#),
+    ("p = 1, p = ${?unset}, p.d = 2, p.d = ${?p.d}", r#"{"p":{"d":2}}"#),
+    // Here `h` has replaced a value, and `p` has not.
+    ("p = ${?h}, h = 1, h = {z = 1}, p.d = ${?p.d}", r#"{"h":{"z":1},"p":{"z":1}}"#),
+  ];
+  assert_outcomes(with_env, &rows);
+  assert_outcomes(without_env, &rows);
+}
+
+#[test]
+fn an_object_that_is_evaluated_again_forgets_what_its_entries_gave_before() {
+  assert_outcomes(
+    with_env,
+    &[("g = ${?n}, n = 1, g.d = ${?g.c}, g.c = ${?g.c}", r#"{"g":{"c":"GC","d":"GC"},"n":1}"#)],
+  );
+}
+
+/// Both references stand at the same line and column, each in a document of its own.
+#[test]
+fn a_required_cycle_through_two_documents_fails() {
+  for fallback in ["h = ${c}", " h = ${c}"] {
+    let config = Config::parse_str("c = ${?h}x").expect("a document");
+    let config = config.with_fallback(&Config::parse_str(fallback).expect("a document"));
+    assert_eq!(outcome(config.resolve_with(ResolveOptions::default())), "unresolved c", "{fallback}");
+  }
 }
