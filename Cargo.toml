@@ -1,0 +1,74 @@
+[workspace]
+members = [
+    "crates/config/domain",
+    "crates/config/port",
+    "crates/config/kernel",
+    "crates/config/adaptor-std",
+    "crates/config/bundle",
+]
+exclude = ["fuzz"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+license = "Apache-2.0"
+authors = ["Junichi Kato <j5ik2o@gmail.com>"]
+repository = "https://github.com/fraktor-io/config-rs"
+homepage = "https://github.com/fraktor-io/config-rs"
+
+[workspace.dependencies]
+fraktor-config-domain = { version = "0.1.0", path = "crates/config/domain" }
+fraktor-config-port = { version = "0.1.0", path = "crates/config/port" }
+fraktor-config-kernel = { version = "0.1.0", path = "crates/config/kernel" }
+fraktor-config-adaptor-std = { version = "0.1.0", path = "crates/config/adaptor-std" }
+fraktor-config = { version = "0.1.0", path = "crates/config/bundle", default-features = false }
+
+[workspace.lints.rust]
+dropping_copy_types = "deny"
+missing_docs = "deny"
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "deny"
+
+[workspace.lints.clippy]
+bool_comparison = "deny"
+clone_on_copy = "deny"
+cloned_instead_of_copied = "deny"
+cmp_null = "deny"
+dbg_macro = "deny"
+empty_enums = "deny"
+eq_op = "deny"
+from_over_into = "deny"
+if_same_then_else = "deny"
+implicit_clone = "deny"
+len_without_is_empty = "deny"
+manual_assert = "deny"
+manual_let_else = "deny"
+manual_map = "deny"
+manual_ok_or = "deny"
+manual_strip = "deny"
+match_like_matches_macro = "deny"
+missing_errors_doc = "deny"
+missing_panics_doc = "deny"
+missing_safety_doc = "deny"
+naive_bytecount = "deny"
+needless_bool = "deny"
+needless_borrow = "deny"
+no_effect = "deny"
+print_stdout = "deny"
+redundant_clone = "deny"
+redundant_field_names = "deny"
+redundant_pattern = "deny"
+redundant_static_lifetimes = "deny"
+todo = "deny"
+trivially_copy_pass_by_ref = "deny"
+unimplemented = "deny"
+unnecessary_struct_initialization = "deny"
+unnecessary_to_owned = "deny"
+unnecessary_wraps = "deny"
+unreachable = "deny"
+unused_async = "deny"
+unused_self = "deny"
+wrong_self_convention = "deny"

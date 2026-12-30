@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: Apache-2.0
+# Dependency license policy for cargo-deny (`cargo deny check licenses`).
+# Advisories, bans, and sources are intentionally not configured.
+
+[graph]
+# Resolve all optional features so that dependencies behind non-default
+# features are never omitted from the license check.
+all-features = true
+
+[licenses]
+# Allowed SPDX licenses. Standalone GPL, LGPL, and AGPL are intentionally
+# excluded. A dual-licensed crate such as `MIT OR Apache-2.0 OR LGPL-2.1-or-later`
+# passes because an allowed branch satisfies the expression.
+allow = [
+    "Apache-2.0",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Unicode-3.0",
+    # MPL-2.0 is a file-level copyleft license. It does not reach our own code
+    # as long as the dependency is used unmodified.
+    "MPL-2.0",
+    "ISC",
+]
+confidence-threshold = 0.8
+# Check `[dev-dependencies]` as well.
+include-dev = true
+# The root workspace and `fuzz/` share this file, and neither uses every
+# allowed license.
+unused-allowed-license = "allow"
+
+# libfuzzer-sys bundles LLVM's libFuzzer, so its license is
+# `(MIT OR Apache-2.0) AND NCSA`. NCSA is OSI-approved and permissive. The
+# crate links only into the fuzz binaries of the standalone `fuzz/` workspace,
+# never into a published crate, so the exception names this one crate.
+[[licenses.exceptions]]
+crate = "libfuzzer-sys"
+allow = ["NCSA"]
+
+[licenses.private]
+# Unpublished helper crates (`publish = false`) may omit `[package].license`.
+# Their external dependencies are still checked.
+ignore = true

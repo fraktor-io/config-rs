@@ -1,0 +1,18 @@
+[package]
+name = "fraktor-config-domain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# Crate-level license is Apache-2.0; per-file license headers state each source file's SPDX identifier.
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "Pure no_std, zero-allocation value objects and judgments for HOCON configuration"
+keywords = ["config", "hocon", "no-std", "domain", "fraktor"]
+categories = ["config", "no-std"]
+exclude = ["**/*.qnt", "specs/**"]
+
+[lints]
+workspace = true

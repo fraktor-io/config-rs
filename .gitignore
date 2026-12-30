@@ -1,0 +1,19 @@
+# Rust
+/target/
+/fuzz/target/
+/fuzz/artifacts/
+/fuzz/corpus/
+/fuzz/coverage/
+
+# Node (Quint toolchain)
+node_modules/
+
+# Quint / Apalache output
+_apalache-out/
+
+# Lean
+.lake/
+/tools/lean/.aeneas/
+
+# macOS
+.DS_Store
