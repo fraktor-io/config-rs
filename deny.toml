@@ -25,17 +25,8 @@ allow = [
 confidence-threshold = 0.8
 # Check `[dev-dependencies]` as well.
 include-dev = true
-# The root workspace and `fuzz/` share this file, and neither uses every
-# allowed license.
+# The workspace does not use every allowed license.
 unused-allowed-license = "allow"
-
-# libfuzzer-sys bundles LLVM's libFuzzer, so its license is
-# `(MIT OR Apache-2.0) AND NCSA`. NCSA is OSI-approved and permissive. The
-# crate links only into the fuzz binaries of the standalone `fuzz/` workspace,
-# never into a published crate, so the exception names this one crate.
-[[licenses.exceptions]]
-crate = "libfuzzer-sys"
-allow = ["NCSA"]
 
 [licenses.private]
 # Unpublished helper crates (`publish = false`) may omit `[package].license`.

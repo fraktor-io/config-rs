@@ -16,14 +16,12 @@ rust-version = "1.95"
 license = "Apache-2.0"
 authors = ["Junichi Kato <j5ik2o@gmail.com>"]
 repository = "https://github.com/fraktor-io/config-rs"
-homepage = "https://github.com/fraktor-io/config-rs"
 
 [workspace.dependencies]
 fraktor-config-domain = { version = "0.1.0", path = "crates/config/domain" }
 fraktor-config-port = { version = "0.1.0", path = "crates/config/port" }
 fraktor-config-kernel = { version = "0.1.0", path = "crates/config/kernel" }
 fraktor-config-adaptor-std = { version = "0.1.0", path = "crates/config/adaptor-std" }
-fraktor-config = { version = "0.1.0", path = "crates/config/bundle", default-features = false }
 
 [workspace.lints.rust]
 dropping_copy_types = "deny"
