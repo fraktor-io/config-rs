@@ -121,6 +121,7 @@ pub(crate) fn resolve_object(
     walks: Vec::new(),
     walk_cut: CycleCut::new(),
     entered: Vec::new(),
+    closed_objects: Vec::new(),
     carriers: ObjectCarriers::new(),
     scope: StackScope::document(),
     chain: ReferenceChain::new(),
@@ -171,6 +172,8 @@ struct Resolver<'a> {
   walk_cut: CycleCut,
   /// The objects around the entry that is being evaluated, the outermost first.
   entered: Vec<EnteredObject>,
+  /// Paths of enclosing `ClosedObject` layers currently being evaluated, the outermost first.
+  closed_objects: Vec<Vec<String>>,
   /// The layers that the innermost list or object is the value of.
   carriers: ObjectCarriers,
   /// The layers of the current reading of the document.
@@ -200,13 +203,21 @@ impl Resolver<'_> {
     prefix: &mut Vec<String>,
     use_memo: bool,
   ) -> Result<ConfigObject, ConfigError> {
+    let is_closed = obj.value_kind() == ValueKind::ClosedObject;
+    if is_closed {
+      self.closed_objects.push(prefix.clone());
+    }
     let mut ordered: Vec<_> = obj.entries().iter().collect();
     let mask = FieldOrder::mask(ordered.len());
     ordered.sort_by_cached_key(|(key, value)| {
       let hash = key.encode_utf16().fold(0, FieldOrder::extend);
       (FieldOrder::rank(hash, mask), value.first_position())
     });
-    self.resolve_in_order(obj, ordered, prefix, use_memo)
+    let result = self.resolve_in_order(obj, ordered, prefix, use_memo);
+    if is_closed {
+      self.closed_objects.pop();
+    }
+    result
   }
 
   fn resolve_in_order<'v>(
@@ -281,7 +292,13 @@ impl Resolver<'_> {
       if let Some(place) = self.visibility(path.segments(), self.chain.reentry_start()).looks_back_from() {
         let below = self.layers_below(place, &mut Vec::new())?;
         return match self.eval_delayed_merge(path, &below, value.origin())? {
-          | ResolvedSlot::Omitted => Err(ConfigError::Cycle { chain: self.build_cycle_chain(node_id) }),
+          | ResolvedSlot::Omitted
+            if self.active_layers[place].stack_height == 1
+              || self.is_reached_by_look_back(place)
+              || self.is_in_closed_object(path.segments()) =>
+          {
+            Err(ConfigError::Cycle { chain: self.build_cycle_chain(node_id) })
+          },
           | slot => Ok(slot),
         };
       }
@@ -594,9 +611,23 @@ impl Resolver<'_> {
     self.followed.pop();
     self.reference_visits = reference_visits;
     if is_entered_again {
-      return match result? {
-        | ResolvedSlot::Omitted => self.finish_missing(target_id, true, reference),
-        | slot => self.finish_substitution(slot, reference),
+      return match result {
+        | Ok(ResolvedSlot::Omitted) => self.finish_missing(target_id, true, reference),
+        | Ok(slot) => self.finish_substitution(slot, reference),
+        | Err(ConfigError::Cycle { chain })
+          if optional
+            && self.is_omitted_in(&chain)
+            && self.visit_stack.as_slice().last().is_some_and(|&id| {
+              let caller = self.id_paths[id as usize].segments();
+              caller.len() > target_path.len() && caller.starts_with(target_path.segments())
+            }) =>
+        {
+          if let Some(failure) = self.required_cycle.take() {
+            return Err(failure);
+          }
+          self.finish_substitution(ResolvedSlot::Omitted, reference)
+        },
+        | Err(err) => Err(err),
       };
     }
     let is_settled = self.pop_node(target_id);
@@ -613,15 +644,27 @@ impl Resolver<'_> {
         }
         self.finish_substitution(ResolvedSlot::Omitted, reference)
       },
+      | Err(ConfigError::Cycle { chain })
+        if !optional && narrowed.is_some_and(|place| self.is_reached_by_look_back(place)) =>
+      {
+        self.close_required_cycle(target_id, reference);
+        Err(ConfigError::Cycle { chain })
+      },
       | Err(err) => Err(err),
     }
   }
 
-  /// Whether a later reader may still find what an optional reference lacks here that leads back to the field at `place`.
-  /// With an environment, the first reader settles the path to an entry, unless a lower layer has a value there.
+  /// Whether an enclosing object layer currently being evaluated for `path` replaced a non-object value.
+  fn is_in_closed_object(&self, path: &[String]) -> bool {
+    self.closed_objects.iter().any(|closed| closed.len() < path.len() && path.starts_with(closed))
+  }
+
+  /// Whether a later reader may still find what an optional reference lacks here that leads back to the field at
+  /// `place`. When the lookup leads back to an entry itself (rather than an enclosing object), the omission stays open
+  /// only if the entry is not the caller's own field and another layer in the merge stack defines it.
   fn stays_open(&self, place: usize, entry: Option<LowerLayers>) -> bool {
     let is_own_entry = place + 1 == self.visit_stack.len();
-    entry.is_none_or(|lower| !is_own_entry && (self.env.is_none() || lower == LowerLayers::HaveValue))
+    entry.is_none_or(|lower| !is_own_entry && lower == LowerLayers::HaveValue)
   }
 
   /// Whether the layer at `place` belongs to the field whose reference is being evaluated, or to an entry of that field.
@@ -752,7 +795,7 @@ impl Resolver<'_> {
       && !is_followed
       && !self.is_in_replacing_object(reference.target().segments())
     {
-      self.required_cycle = Some(unresolved_error(reference));
+      self.required_cycle.get_or_insert_with(|| unresolved_error(reference));
     }
     ConfigError::Cycle { chain: self.build_cycle_chain(target_id) }
   }
