@@ -173,7 +173,7 @@ pub(crate) fn parse_hocon_value(
   budget: NestingBudget,
   includes: IncludeHandling<'_, '_>,
 ) -> Result<ConfigValue, ConfigError> {
-  let tokenizer = Tokenizer::new(input, origin.with_line(1), budget);
+  let tokenizer = Tokenizer::new(input, origin.of_new_document().with_line(1), budget);
   parse_document(tokenizer, includes, Vec::new()).map(|(root, _)| materialize_value(root))
 }
 

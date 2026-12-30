@@ -1,0 +1,14 @@
+category: Intended difference (a reference reads the value that the document gives the field)
+topic: References into an object that has replaced a value of another kind, resolved through `fraktor-config-kernel`
+pekko_source: ''
+current_behavior: >-
+  Pekko v2.0.0 resolves its configuration with Lightbend `config` v1.4.9. In `g = 9, h = 7, g.c = ${?h}, g.d = ${?g.c}`
+  the object `g` replaces the number 9, and `g.c` is 7. The published jar still does not find `g.c` for `g.d`. It leaves
+  `g.d` out, or gives it the environment variable `g.c` when there is one. Without `g = 9` it gives `g.d` the 7.
+  In fraktor, `g.d` is 7 in all of these cases, because `HOCON.md` lets the environment answer only when the
+  configuration tree has no value. `crates/config/kernel/tests/config_layered_omission_test.rs` records both documents.
+issue: '#3'
+resolution_plan: >-
+  Keep. A number that is overridden should not change what a reference to the overriding object reads.
+  This is design decision OD-19 in `docs/design/config-hocon-architecture.md`.
+status: —

@@ -13,7 +13,7 @@ use fraktor_config_domain::{
 use super::Resolver;
 use crate::{
   resolve::{remembered::Remembered, resolved_slot::ResolvedSlot},
-  value::{ConfigPath, ConfigValue},
+  value::{ConfigPath, ConfigValue, Unresolved},
 };
 
 impl Resolver<'_> {
@@ -78,12 +78,126 @@ impl Resolver<'_> {
     if self.env.is_none() {
       return false;
     }
-    let is_gone = self.is_gone(path);
+    let is_gone = self.is_gone(path) || self.is_lost_above(path);
     let passes_over = self.omissions.passes_over(is_gone, self.settled.get(path).copied());
     if self.omissions.is_shared() {
-      self.settled.entry(path.clone()).or_insert(passes_over);
+      if !self.settled.contains_key(path) {
+        self.settled.insert(path.clone(), passes_over);
+        if !passes_over {
+          self.note_cycle(path);
+        }
+      } else if !self.is_evaluated_inside(path) {
+        self.stacks.iter_mut().for_each(|stack| stack.cycled.retain(|cycled| cycled != path));
+      }
     }
     passes_over
+  }
+
+  /// Whether a layer of `field` below the current one defines the entry at `path`. The layers from the first
+  /// reference on need a lookup, because its value can hide the ones below it.
+  fn is_defined_below(&mut self, field: &[String], path: &[String]) -> bool {
+    let Some(current) = self.active_layers.iter().rev().find(|layer| layer.field == field) else {
+      return false;
+    };
+    let mut from_reference = Vec::new();
+    for (index, layer) in current.below.iter().enumerate() {
+      match written_entry(layer, &path[field.len()..]) {
+        | None => {},
+        | Some(ConfigValue::Unresolved(_)) => {
+          from_reference = current.below[index..].to_vec();
+          break;
+        },
+        | Some(_) => return true,
+      }
+    }
+    if from_reference.is_empty() || replace(&mut self.is_probing, true) {
+      return false;
+    }
+    let is_defined = self.is_defined_in_layers(&from_reference, path, field.len());
+    self.is_probing = false;
+    is_defined
+  }
+
+  /// Forgets what the entries of `field` have given, because the object around them is evaluated again.
+  pub(super) fn forget_entries(&mut self, field: &[String]) {
+    let is_kept = |path: &ConfigPath| path.len() <= field.len() || !path.segments().starts_with(field);
+    self.memo.retain(|path, _| is_kept(path));
+    self.settled.retain(|path, _| is_kept(path));
+    self.gone.retain(is_kept);
+    let id_paths = &self.id_paths;
+    self.whole_values.retain(|&id, _| !id_paths[id as usize].segments().starts_with(field));
+  }
+
+  /// Whether a field inside the one at `path` is being evaluated.
+  fn is_evaluated_below(&self, path: &[String]) -> bool {
+    let mut visits = self.visit_stack.as_slice().iter().filter_map(|&id| self.id_paths.get(id as usize));
+    visits.any(|visit| visit.len() > path.len() && visit.segments().starts_with(path))
+  }
+
+  /// Begins the first of `layers` in the innermost merge stack.
+  pub(super) fn enter_stack_layer(&mut self, layers: &[ConfigValue]) {
+    if let Some(stack) = self.stacks.last_mut().filter(|stack| !stack.lost.is_empty()) {
+      stack.remaining = layers.to_vec();
+    }
+  }
+
+  /// Ends that layer, which is written as `definition` and has given `value`.
+  pub(super) fn leave_stack_layer(&mut self, definition: &ConfigValue, value: &ConfigValue) {
+    let Some(stack) = self.stacks.last_mut() else {
+      return;
+    };
+    let ConfigValue::Object(resolved) = value else {
+      stack.has_replaced = stack.has_object_above && value.is_resolved();
+      return;
+    };
+    let is_empty = match definition {
+      | ConfigValue::Object(object) => {
+        stack.lose_entries(object, resolved);
+        object.is_empty()
+      },
+      | _ => resolved.is_empty(),
+    };
+    stack.has_merged |= stack.has_object_above && !is_empty;
+    stack.has_object_above = true;
+  }
+
+  /// Whether a higher layer of a merge stack around `path` has lost it, and no layer from the current one on has it.
+  fn is_lost_above(&mut self, path: &ConfigPath) -> bool {
+    let segments = path.segments();
+    let stack = self.stacks.iter().rev().find(|stack| stack.lost.contains(segments));
+    let Some((depth, layers)) = stack.map(|stack| (stack.field.len(), stack.remaining.clone())) else {
+      return false;
+    };
+    if replace(&mut self.is_probing, true) {
+      return false;
+    }
+    let is_missing = self.is_missing_in_layers(&layers, segments, depth);
+    self.is_probing = false;
+    is_missing
+  }
+
+  /// Notes that the entry at `path` is read while it is evaluated itself, in the only object of its merge stack so far.
+  fn note_cycle(&mut self, path: &ConfigPath) {
+    if !self.followed.is_empty() || !self.is_evaluated_inside(path) {
+      return;
+    }
+    if let Some(stack) = self.stacks.iter_mut().rev().find(|stack| stack.is_around(path.segments())) {
+      stack.cycled.push(path.clone());
+    }
+  }
+
+  /// Ends the innermost merge stack. A cycle settles an entry for the readers after it only when objects have merged. Tells
+  /// whether an object of the stack has replaced a value of another kind.
+  pub(super) fn leave_stack(&mut self) -> bool {
+    let Some(stack) = self.stacks.pop() else {
+      return false;
+    };
+    if !stack.has_merged {
+      for path in stack.cycled {
+        self.settled.remove(&path);
+      }
+    }
+    stack.has_replaced
   }
 
   /// Whether the resolved object around `path` lacks it. Only told with an environment.
@@ -107,20 +221,49 @@ impl Resolver<'_> {
     })
   }
 
+  /// Whether the final value of the field at `path` is known and is no object.
+  pub(super) fn is_known_as_non_object(&self, path: &ConfigPath) -> bool {
+    let known = self.memo.get(path).map(|known| &known.slot);
+    matches!(known, Some(ResolvedSlot::Value(value)) if !matches!(value, ConfigValue::Object(_) | ConfigValue::Unresolved(_)))
+  }
+
   /// Whether an object around `path` has replaced a value of another kind. Only told with an environment.
-  pub(super) fn is_in_replacing_object(&self, path: &[String]) -> bool {
+  pub(super) fn is_in_replacing_object(&mut self, path: &[String]) -> bool {
     if self.env.is_none() {
       return false;
     }
     let mut object = self.root;
     let mut has_replaced = false;
-    for key in path {
+    for (index, key) in path.iter().enumerate() {
       has_replaced |= object.value_kind() == ValueKind::ClosedObject;
       match object.get(key) {
         | Some(ConfigValue::Object(child)) => object = child,
+        | Some(ConfigValue::Unresolved(Unresolved::DelayedMerge(..))) if index + 1 < path.len() => {
+          let field = &path[..=index];
+          if !has_replaced && !self.replacing.contains(field) {
+            if self.followed.is_empty() && !self.is_evaluated_below(path) {
+              self.unsure_objects.insert(field.to_vec());
+            }
+            return false;
+          }
+          return has_replaced || !self.is_defined_below(field, path);
+        },
         | value => return has_replaced && value.is_some(),
       }
     }
     has_replaced
   }
+}
+
+/// What `layer` has at `rest`, or the reference on the way there.
+fn written_entry<'v>(layer: &'v ConfigValue, rest: &[String]) -> Option<&'v ConfigValue> {
+  let mut value = layer;
+  for key in rest {
+    match value {
+      | ConfigValue::Object(object) => value = object.get(key)?,
+      | ConfigValue::Unresolved(_) => return Some(value),
+      | _ => return None,
+    }
+  }
+  Some(value)
 }

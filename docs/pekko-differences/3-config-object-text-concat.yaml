@@ -1,0 +1,14 @@
+category: Intended difference (an object in a string value concatenation is an error on both sides)
+topic: Text next to a reference to an object, resolved through `fraktor-config-kernel`
+pekko_source: ''
+current_behavior: >-
+  Pekko v2.0.0 resolves its configuration with Lightbend `config` v1.4.9. When a reference to an object stands before
+  unquoted text, as in `w = {c = 1}, x = ${?w}-`, the published jar drops the text and gives `x` the object. With the
+  text first, as in `x = -${?w}`, it reports a wrong type. `HOCON.md` of the same version says that arrays and objects
+  are invalid in a string value concatenation. In fraktor, both orders fail with `ConfigError::WrongType`, so no text of
+  the document is lost. `crates/config/kernel/tests/config_layered_omission_test.rs` records the four forms.
+issue: '#3'
+resolution_plan: >-
+  Keep. The behavior follows the written specification, and the published jar contradicts it for one order only.
+  This is design decision OD-18 in `docs/design/config-hocon-architecture.md`.
+status: —

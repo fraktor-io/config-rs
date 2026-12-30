@@ -66,14 +66,33 @@ impl Resolver<'_> {
   pub(super) fn entry_below(&mut self, place: usize, field: &[String]) -> Vec<ConfigValue> {
     let layer = &self.active_layers[place];
     let (depth, below) = (layer.field.len(), layer.below.clone());
-    let has_failed = self.has_failed;
-    let outcome = self.in_walk(|resolver| resolver.extract_from_layers(&below, field, depth, &mut Vec::new()));
-    self.has_failed = has_failed;
-    match outcome {
-      | Ok(ExtractOutcome::Found(ConfigValue::Unresolved(Unresolved::DelayedMerge(layers, _)), _)) => layers,
-      | Ok(ExtractOutcome::Found(only, _)) => vec![only],
+    match self.probe_layers(&below, field, depth) {
+      | Some(ExtractOutcome::Found(ConfigValue::Unresolved(Unresolved::DelayedMerge(layers, _)), _)) => layers,
+      | Some(ExtractOutcome::Found(only, _)) => vec![only],
       | _ => Vec::new(),
     }
+  }
+
+  /// What `layers`, which stand at the first `depth` segments of `path`, have there. A failure shows once they are
+  /// evaluated themselves, and so does a cycle.
+  fn probe_layers(&mut self, layers: &[ConfigValue], path: &[String], depth: usize) -> Option<ExtractOutcome> {
+    let (has_failed, required_cycle) = (self.has_failed, self.required_cycle.take());
+    let cuts = (self.cycle_cut, self.walk_cut, self.cut_links);
+    let outcome = self.in_walk(|resolver| resolver.extract_from_layers(layers, path, depth, &mut Vec::new()));
+    self.has_failed = has_failed;
+    self.required_cycle = required_cycle;
+    (self.cycle_cut, self.walk_cut, self.cut_links) = cuts;
+    outcome.ok()
+  }
+
+  /// Whether `layers` are objects without an entry at `path`. They stand at its first `depth` segments.
+  pub(super) fn is_missing_in_layers(&mut self, layers: &[ConfigValue], path: &[String], depth: usize) -> bool {
+    matches!(self.probe_layers(layers, path, depth), Some(ExtractOutcome::MissingInObject))
+  }
+
+  /// Whether one of `layers` defines the entry at `path`. They stand at its first `depth` segments.
+  pub(super) fn is_defined_in_layers(&mut self, layers: &[ConfigValue], path: &[String], depth: usize) -> bool {
+    matches!(self.probe_layers(layers, path, depth), Some(ExtractOutcome::Found(..)))
   }
 
   /// What a reference reads that looks back from the layer at `place`: the lower layers of the field, and below
@@ -250,6 +269,14 @@ impl Resolver<'_> {
       | EnvLookup::Name => env_value(env, path),
       | EnvLookup::List => env_list(env, path.last(), || self.consume_budget(0, 1)),
     }
+  }
+
+  /// Whether the field at `path` has more than two layers, and one below the highest that is being evaluated refers to the
+  /// field itself. With an environment, that layer has the variable of the field.
+  pub(super) fn has_own_reference_below(&self, path: &ConfigPath) -> bool {
+    let highest = self.active_layers.iter().find(|layer| layer.field == path.segments());
+    self.env.is_some()
+      && highest.is_some_and(|layer| layer.stack_height > 2 && layer.below.iter().any(|below| refers_to(below, path)))
   }
 
   /// The place on the visit stack of a field around `path` that is a reference.
@@ -452,6 +479,7 @@ impl Resolver<'_> {
       | Err(ConfigError::Cycle { chain })
         if !self.has_failed && decide_cycle(reference.optional, target, &chain) == CycleVerdict::OmitLink =>
       {
+        self.required_cycle = None;
         Ok(ExtractOutcome::MissingInObject)
       },
       | Err(err) => Err(err),
@@ -552,7 +580,7 @@ impl Resolver<'_> {
       include_keys: 0,
       optional,
       list_suffix: false,
-      origin: value.origin().clone(),
+      origin: value.origin().derived(),
     }))
   }
 
@@ -590,7 +618,8 @@ impl Resolver<'_> {
           && self.visibility(&path, self.chain.start()).reads_final_value()
           && self.is_gone(&ConfigPath::from_segments(path.clone())?)
         {
-          return Ok(Some(ExtractOutcome::MissingInObject));
+          let is_hidden = self.is_known_as_non_object(sub_path);
+          return Ok(Some(if is_hidden { ExtractOutcome::HiddenByNonObject } else { ExtractOutcome::MissingInObject }));
         }
         let found = self.extract_path(&raw_sub, &path, sub_path.len(), seen_links)?;
         let place = self.visibility(sub_path.segments(), self.chain.start()).looks_back_from();
@@ -606,6 +635,10 @@ impl Resolver<'_> {
       },
     }
   }
+}
+
+fn refers_to(value: &ConfigValue, path: &ConfigPath) -> bool {
+  matches!(value, ConfigValue::Unresolved(Unresolved::Substitution { path: target, .. }) if target == path)
 }
 
 fn build_seen_cycle_chain(seen: &[Link], repeated: &Link) -> Vec<String> {
