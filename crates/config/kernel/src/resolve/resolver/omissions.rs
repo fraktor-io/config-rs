@@ -166,14 +166,15 @@ impl Resolver<'_> {
   pub(super) fn know_entry(&mut self, path: &ConfigPath, written: &ConfigObject, resolved: &ConfigObject) {
     let followed = self.followed.len();
     let is_around = |stack: &&mut StackProgress| stack.followed < followed && stack.is_around(path.segments());
-    if let Some(stack) = self.stacks.iter_mut().rev().find(is_around).filter(|stack| stack.lost.is_empty()) {
+    if let Some(stack) = self.stacks.iter_mut().rev().find(is_around) {
       stack.read.insert(path.clone(), (written.clone(), resolved.clone()));
     }
   }
 
   /// What a reference in the merge stack around `path` has read there, when it is `written` in the current layer.
   pub(super) fn known_entry(&mut self, path: &ConfigPath, written: &ConfigObject) -> Option<ConfigObject> {
-    let stack = self.stacks.iter().rev().find(|stack| stack.is_around(path.segments()))?;
+    let has_read = |stack: &&StackProgress| stack.is_around(path.segments()) && stack.read.contains_key(path);
+    let stack = self.stacks.iter().rev().find(has_read)?;
     let (known, resolved) = stack.read.get(path)?;
     if known != written || self.replacing.contains(&stack.field) {
       return None;

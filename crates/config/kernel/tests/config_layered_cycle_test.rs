@@ -116,6 +116,11 @@ fn an_object_that_a_reference_has_read_keeps_its_value_in_the_stack() {
     with_env,
     &[
       ("p = ${?u}, p.q.x = ${?p.y}, p.y = ${?u}, p = ${?p.q}", r#"{"p":{"q":{}}}"#),
+      // A higher layer has lost another entry.
+      ("p = ${?u}, p.q.x = ${?p.y}, p.y = ${?u}, p = ${?p.q}, p.z = ${?u}", r#"{"p":{"q":{}}}"#),
+      // The object that was read is a layer of a stack of its own.
+      ("p = ${?u}, p.q = ${?u}, p.q.x = ${?p.y}, p.y = ${?u}, p = ${?p.q}", r#"{"p":{"q":{}}}"#),
+      // Without the reader, nothing is kept.
       ("p = ${?u}, p.q.x = ${?p.y}, p.y = ${?u}", r#"{"p":{"q":{"x":"PY"}}}"#),
       ("p.q.x = ${?p.y}, p.y = 1, p = ${?p.q}", r#"{"p":{"q":{"x":1},"x":1,"y":1}}"#),
     ],
