@@ -82,8 +82,8 @@ impl fmt::Display for Report {
     writeln!(f, "| Total weight | {} s |", self.total_weight)?;
     writeln!(f, "| Heaviest specification | {} s |", self.max_weight)?;
     writeln!(f, "| Wall-clock floor | {} s |", self.wall_floor)?;
-    writeln!(f, "| Useful shards (`k_eff`) | {} |", self.k_eff)?;
-    writeln!(f, "| More shards than useful | {} |", if self.over_sharded { "yes" } else { "no" })?;
+    writeln!(f, "| Shards that reach the lowest floor (`k_eff`) | {} |", self.k_eff)?;
+    writeln!(f, "| More shards than `k_eff` | {} |", if self.over_sharded { "yes" } else { "no" })?;
     if let Some(budget) = self.budget {
       writeln!(f, "| Over the budget of {budget} s | {} |", list(&self.over_budget))?;
     }
@@ -128,7 +128,7 @@ mod tests {
   #[test]
   fn text_lists_empty_shards_too() {
     let text = report_of(&specs(), ShardCount::Eight, 1, None).to_string();
-    assert!(text.contains("| More shards than useful | yes |"), "{text}");
+    assert!(text.contains("| More shards than `k_eff` | yes |"), "{text}");
     assert!(text.contains("| 8 | 0 s | 0 | none |"), "{text}");
     assert!(!text.contains("budget"), "{text}");
   }

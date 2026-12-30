@@ -67,7 +67,7 @@ If you change how includes, substitutions, or layers behave, change the Quint sp
 
 The `Quint Verify` workflow spreads the specifications over shards. The repository variable `QUINT_VERIFY_SHARDS` sets their number: `1`, `2`, `4`, `8`, or `16`, and `1` without the variable. Any other value fails the workflow.
 
-- `makers quint-shards-plan` shows the split and `k_eff`, the number of shards past which another shard no longer saves time. Pass `--shards 4` to see another split. Raise the variable only while it stays at or below `k_eff`.
+- `makers quint-shards-plan` shows the split and `k_eff`. From `k_eff` shards on, the heaviest specification alone sets the lower bound of the run time, so more shards help little or not at all. Pass `--shards 4` to see another split, and compare the largest loads before you raise the variable past `k_eff`.
 - `makers quint-shards-verify` checks that every specification and every replay runs in exactly one shard, for all five numbers.
 - The job `Quint Verify gate` passes only when every planned shard succeeded. A skipped, cancelled, or missing shard fails it. Make this job the required check, because the names of the shard jobs change with their number.
 

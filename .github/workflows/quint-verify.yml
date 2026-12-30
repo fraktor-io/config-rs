@@ -5,7 +5,8 @@ name: Quint Verify
 # negative controls replay a deliberately broken model and require the replay to reject it.
 #
 # The repository variable QUINT_VERIFY_SHARDS sets the number of shards: 1, 2, 4, 8, or 16, and 1 without it.
-# `cargo xtask quint-shards plan` shows the split of the specifications and the number of shards that still helps.
+# `cargo xtask quint-shards plan` shows the split of the specifications and `k_eff`, from which on more
+# shards do not lower the bound that the heaviest specification sets.
 on:
   pull_request:
   merge_group:
