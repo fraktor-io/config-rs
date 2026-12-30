@@ -20,7 +20,7 @@ use fraktor_config_domain::include::UrlRule;
 const MAX_MERGED_SOURCES: usize = 32;
 
 /// What an [`Origin`] names.
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum OriginSource {
   Named(String),
   File(String),
@@ -151,6 +151,11 @@ impl Origin {
   /// Returns a clone of this origin with an updated line number.
   pub fn with_line(&self, line: usize) -> Self {
     Self { line, ..self.clone() }
+  }
+
+  /// The equal origin of one more document. See [`Self::is_same_place`].
+  pub(crate) fn of_new_document(&self) -> Self {
+    Self { source: Arc::new(self.source.as_ref().clone()), ..self.clone() }
   }
 
   pub(crate) fn at_offset(mut self, offset: usize) -> Self {

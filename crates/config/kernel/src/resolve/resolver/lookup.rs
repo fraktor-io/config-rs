@@ -74,12 +74,14 @@ impl Resolver<'_> {
   }
 
   /// What `layers`, which stand at the first `depth` segments of `path`, have there. A failure shows once they are
-  /// evaluated themselves.
+  /// evaluated themselves, and so does a cycle.
   fn probe_layers(&mut self, layers: &[ConfigValue], path: &[String], depth: usize) -> Option<ExtractOutcome> {
     let (has_failed, required_cycle) = (self.has_failed, self.required_cycle.take());
+    let cuts = (self.cycle_cut, self.walk_cut, self.cut_links);
     let outcome = self.in_walk(|resolver| resolver.extract_from_layers(layers, path, depth, &mut Vec::new()));
     self.has_failed = has_failed;
     self.required_cycle = required_cycle;
+    (self.cycle_cut, self.walk_cut, self.cut_links) = cuts;
     outcome.ok()
   }
 

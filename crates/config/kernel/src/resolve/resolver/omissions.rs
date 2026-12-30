@@ -121,6 +121,8 @@ impl Resolver<'_> {
     self.memo.retain(|path, _| is_kept(path));
     self.settled.retain(|path, _| is_kept(path));
     self.gone.retain(is_kept);
+    let id_paths = &self.id_paths;
+    self.whole_values.retain(|&id, _| !id_paths[id as usize].segments().starts_with(field));
   }
 
   /// Whether a field inside the one at `path` is being evaluated.

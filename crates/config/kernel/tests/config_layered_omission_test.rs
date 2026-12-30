@@ -6,8 +6,10 @@
 //! open when a field without a value hides the variable of its name. The expected values were observed on the published
 //! `com.typesafe:config:1.4.9`, except where a test says otherwise.
 
-use fraktor_config_kernel::{resolve::ResolveOptions, Config, ConfigError};
-use fraktor_config_port::{EnvError, EnvProvider};
+use fraktor_config_kernel::{include::IncludeOptions, resolve::ResolveOptions, value::Origin, Config, ConfigError};
+use fraktor_config_port::{
+  ConfigSource, EnvError, EnvProvider, IncludeError, IncludeOutcome, IncludeRequest, IncludeResolver, SourceSyntax,
+};
 
 /// The paths that have a variable. Its value is the path in capitals and without dots, as `GC` for `g.c`.
 const VARIABLES: [&str; 6] = ["g.c", "g.d", "g.e.c", "p.d", "p.x", "p.q.x"];
@@ -188,6 +190,41 @@ fn an_object_that_is_evaluated_again_forgets_what_its_entries_gave_before() {
   );
 }
 
+/// A path that leads through a concatenation keeps its value, which the second evaluation must not find again. Whether
+/// that happens depends on the field that comes first, and `p` changes this order.
+#[test]
+fn an_object_that_is_evaluated_again_forgets_its_concatenations() {
+  assert_outcomes(
+    with_env,
+    &[
+      ("p = 1, g = ${?p}, g = { c = ${?g.c} } { d = 1 }", r#"{"g":{"c":"GC","d":1},"p":1}"#),
+      ("g = ${?h}, g = { c = ${?g.c} } ${?q}, h = 1, p = ${?h}", r#"{"g":{"c":"GC"},"h":1,"p":1}"#),
+      ("g = ${?h}, g = { c = ${?g.c} x } ${?q}, h = 1, p = ${?h}", r#"{"g":{"c":"GC x"},"h":1,"p":1}"#),
+    ],
+  );
+}
+
+/// The included document of [`a_cycle_that_only_a_search_of_the_layers_meets_is_not_the_one_of_the_reference`].
+struct ReadsD;
+
+impl IncludeResolver for ReadsD {
+  fn resolve(&self, request: &IncludeRequest) -> Result<IncludeOutcome, IncludeError> {
+    Ok(IncludeOutcome::Found(vec![ConfigSource::new(request.target(), SourceSyntax::Conf, "c = ${?d}")]))
+  }
+}
+
+/// `${?d}` looks for `a.d` first and for `d` second, but only for `a.d` when it is part of a cycle. The search for `a.d` in
+/// the layers of `a` meets the cycle of `a = ${?a}`, and `${?d}` is no part of that.
+#[test]
+fn a_cycle_that_only_a_search_of_the_layers_meets_is_not_the_one_of_the_reference() {
+  let root = "a = ${?a}, a { include \"f\" }, a.d = ${?unset}, d = 1";
+  let config =
+    Config::parse_source(&ConfigSource::new("root", SourceSyntax::Conf, root), &ReadsD, IncludeOptions::default());
+  let resolved = config.and_then(|config| config.resolve_with_env(ResolveOptions::default(), &NamedAfterPaths));
+  assert_eq!(outcome(resolved), r#"{"a":{"c":1},"d":1}"#);
+  assert_outcomes(with_env, &[("h = ${?h}, g = ${?h}, g.c = ${?g.d}, g.d = ${?unset}", r#"{"g":{"c":"GD"}}"#)]);
+}
+
 /// Both references stand at the same line and column, each in a document of its own.
 #[test]
 fn a_required_cycle_through_two_documents_fails() {
@@ -196,4 +233,13 @@ fn a_required_cycle_through_two_documents_fails() {
     let config = config.with_fallback(&Config::parse_str(fallback).expect("a document"));
     assert_eq!(outcome(config.resolve_with(ResolveOptions::default())), "unresolved c", "{fallback}");
   }
+}
+
+/// The caller may describe several documents with one origin.
+#[test]
+fn documents_that_share_an_origin_stay_apart() {
+  let origin = Origin::new("shared", 1);
+  let parse = |hocon: &str| Config::parse_str_with_origin(hocon, &origin).expect("a document");
+  let config = parse("c = ${?h}x").with_fallback(&parse("h = ${c}"));
+  assert_eq!(outcome(config.resolve_with(ResolveOptions::default())), "unresolved c");
 }
