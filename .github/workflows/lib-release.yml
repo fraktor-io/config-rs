@@ -1,0 +1,264 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Lib Release
+
+# A tag vX.Y.Z packages the crates, seals their digests, publishes them, and creates the GitHub Release. A manual run
+# with a tag resumes a release, and one without a tag rehearses the packaging. See docs/guides/releasing.md.
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+      - '!v*-*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag of a release to resume (vX.Y.Z); empty for a rehearsal'
+        required: false
+        type: string
+        default: ''
+
+permissions: {}
+
+defaults:
+  run:
+    # Runs bash with `pipefail`, which the default shell leaves out.
+    shell: bash
+
+concurrency:
+  group: lib-release-${{ github.event_name == 'push' && github.ref_name || inputs.tag || github.run_id }}
+  cancel-in-progress: false
+
+env:
+  # Kill switch for the GitHub Release.
+  PUSH_RELEASE_TAG: 'true'
+  # Uploads to crates.io cannot be undone. Turn this on only after the setup in docs/guides/releasing.md.
+  PUBLISH_CRATES_IO: 'false'
+
+jobs:
+  # This job runs the build scripts and the compiler, so it holds no credential.
+  package:
+    name: Package and seal the crates
+    if: ${{ github.event_name == 'push' || github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      live: ${{ steps.resolve.outputs.live }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      sha: ${{ steps.resolve.outputs.sha }}
+      # The `if` of a job cannot read `env`, so the later jobs read the switch here.
+      publish: ${{ steps.resolve.outputs.publish }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/workspace-rust
+
+      - name: Resolve the release commit
+        id: resolve
+        env:
+          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+        run: |
+          live=false
+          publish=false
+          sha="$GITHUB_SHA"
+          if [ -n "$TAG" ] && [ "$PUSH_RELEASE_TAG" = true ]; then
+            git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main "+refs/tags/${TAG}:refs/tags/${TAG}"
+            sha=$(git rev-parse --verify "refs/tags/${TAG}^{commit}")
+            cargo xtask release-gate verify-release --tag "$TAG" --sha "$sha"
+            live=true
+            publish="$PUBLISH_CRATES_IO"
+          fi
+          {
+            echo "live=${live}"
+            echo "publish=${publish}"
+            echo "tag=${TAG}"
+            echo "sha=${sha}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Tag \`${TAG:-none}\`, commit \`${sha}\`, live release \`${live}\`, crates.io upload \`${publish}\`." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Package the crates and seal their digests
+        env:
+          SHA: ${{ steps.resolve.outputs.sha }}
+        run: |
+          source="$RUNNER_TEMP/release-source"
+          bundle="$RUNNER_TEMP/release-bundle"
+          git worktree add --detach "$source" "$SHA"
+          mkdir -p "$bundle/crates"
+          cargo xtask --root "$source" check-packaging
+          cargo package --workspace --locked --manifest-path "$source/Cargo.toml" --target-dir "$RUNNER_TEMP/package-target"
+          cp "$RUNNER_TEMP"/package-target/package/*.crate "$bundle/crates/"
+          cp "$source/Cargo.lock" "$bundle/Cargo.lock"
+          version=$(cargo metadata --no-deps --format-version 1 --manifest-path "$source/Cargo.toml" | jq -er '.packages[0].version')
+          cargo xtask --root "$source" crates-io record-manifest --version "$version" --lockfile "$bundle/Cargo.lock" \
+            --crates-dir "$bundle/crates" --output "$bundle/release-manifest.json"
+          cargo xtask crates-io verify-crates --manifest "$bundle/release-manifest.json" --crates-dir "$bundle/crates" \
+            --manifest-path "$source/Cargo.toml"
+          jq . "$bundle/release-manifest.json"
+
+      - name: Write the release notes
+        if: ${{ steps.resolve.outputs.live == 'true' }}
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          cargo xtask release-notes --tag "$TAG" --notes-file "$RUNNER_TEMP/release-bundle/release-notes.md"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-bundle
+          path: ${{ runner.temp }}/release-bundle
+          if-no-files-found: error
+          retention-days: 7
+
+  # Before 1.0 a minor release may break the API, so this only informs.
+  semver-checks:
+    name: SemVer checks (informational)
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/workspace-rust
+
+      - name: Find the previous release
+        id: previous
+        env:
+          TAG: ${{ needs.package.outputs.tag }}
+        run: |
+          previous=$(git tag --list 'v*' | cargo xtask release-gate latest-tag --before "$TAG")
+          echo "tag=${previous}" >> "$GITHUB_OUTPUT"
+          echo "Compared with \`${previous:-nothing, because there is no earlier release}\`." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install cargo-semver-checks
+        if: ${{ steps.previous.outputs.tag != '' }}
+        uses: step-security/action-install-gh-release@6c3978a857c9507ec944b7300ad27b70bed06154 # v4.0.0
+        with:
+          repo: obi1kenobi/cargo-semver-checks
+          tag: v0.52.0
+          asset-name: cargo-semver-checks-x86_64-unknown-linux-gnu.tar.gz
+          digest: 3240d156a489369b42e17dddced9cb4bb3e976dc4a84ab1d93e46e47115e0e4b
+
+      - name: Compare the public API with the previous release
+        if: ${{ steps.previous.outputs.tag != '' }}
+        env:
+          PREVIOUS: ${{ steps.previous.outputs.tag }}
+          SHA: ${{ needs.package.outputs.sha }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/release-source" "$SHA"
+          cargo semver-checks --manifest-path "$RUNNER_TEMP/release-source/Cargo.toml" --workspace --baseline-rev "$PREVIOUS"
+
+  # The only job that can get a crates.io token. The rules of the environment `release` guard it.
+  publish:
+    name: Publish to crates.io
+    needs: package
+    if: ${{ needs.package.outputs.live == 'true' && needs.package.outputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/workspace-rust
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-bundle
+          path: ${{ runner.temp }}/release-bundle
+
+      - name: Verify the sealed crates and prepare the release commit
+        env:
+          TAG: ${{ needs.package.outputs.tag }}
+          SHA: ${{ needs.package.outputs.sha }}
+        run: |
+          source="$RUNNER_TEMP/release-source"
+          bundle="$RUNNER_TEMP/release-bundle"
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          cargo xtask release-gate verify-release --tag "$TAG" --sha "$SHA"
+          git worktree add --detach "$source" "$SHA"
+          cargo xtask crates-io verify-crates --manifest "$bundle/release-manifest.json" --crates-dir "$bundle/crates" \
+            --manifest-path "$source/Cargo.toml"
+          cargo xtask crates-io copy-lock --from "$bundle" --to "$source/Cargo.lock" --manifest "$bundle/release-manifest.json"
+
+      - name: Exchange the OIDC token and publish
+        env:
+          SHA: ${{ needs.package.outputs.sha }}
+        run: |
+          tokens=https://crates.io/api/v1/trusted_publishing/tokens
+          request=(curl --fail --silent --show-error --proto '=https' --tlsv1.2 --user-agent xtask-release/1)
+
+          jwt=$("${request[@]}" --header "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=crates.io" | jq -er .value)
+          echo "::add-mask::${jwt}"
+          CARGO_REGISTRY_TOKEN=$(jq -nc --arg jwt "$jwt" '{jwt: $jwt}' \
+            | "${request[@]}" --request POST --header 'Content-Type: application/json' --data @- "$tokens" | jq -er .token)
+          echo "::add-mask::${CARGO_REGISTRY_TOKEN}"
+          export CARGO_REGISTRY_TOKEN
+          revoke_token() {
+            "${request[@]}" --request DELETE --header "Authorization: ${CARGO_REGISTRY_TOKEN}" "$tokens" || true
+          }
+          trap revoke_token EXIT
+
+          cargo xtask crates-io publish-loop --sha "$SHA" \
+            --manifest "$RUNNER_TEMP/release-bundle/release-manifest.json" --crates-dir "$RUNNER_TEMP/release-bundle/crates" \
+            --manifest-path "$RUNNER_TEMP/release-source/Cargo.toml" --lockfile "$RUNNER_TEMP/release-source/Cargo.lock"
+
+  confirm:
+    name: Confirm the published checksums
+    needs: [package, publish]
+    if: ${{ needs.package.outputs.live == 'true' && needs.package.outputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/workspace-rust
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-bundle
+          path: ${{ runner.temp }}/release-bundle
+      - run: cargo xtask crates-io confirm-all --manifest "$RUNNER_TEMP/release-bundle/release-manifest.json"
+
+  # With uploads on, a GitHub Release needs the confirmed crates. With uploads off, the sealed packages are enough.
+  github-release:
+    name: Create the GitHub Release
+    needs: [package, confirm]
+    if: >-
+      ${{ !cancelled() && needs.package.result == 'success' && needs.package.outputs.live == 'true'
+        && needs.confirm.result == (needs.package.outputs.publish == 'true' && 'success' || 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-bundle
+          path: ${{ runner.temp }}/release-bundle
+
+      - name: Create the release and attach the manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.package.outputs.tag }}
+        run: |
+          options=(--verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/release-bundle/release-notes.md")
+          if [[ "$TAG" == v0.* ]]; then options+=(--prerelease); fi
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            gh release create "$TAG" "${options[@]}"
+          fi
+          gh release upload "$TAG" "$RUNNER_TEMP/release-bundle/release-manifest.json" --clobber

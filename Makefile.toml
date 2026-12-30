@@ -1,0 +1,185 @@
+# SPDX-License-Identifier: Apache-2.0
+# Development tasks. Run `makers <task>`; `.github/workflows/ci.yml` runs the same tasks.
+[config]
+skip_core_tasks = true
+default_to_workspace = false
+skip_git_env_info = true
+skip_rust_env_info = true
+skip_crate_env_info = true
+
+[tasks.default]
+alias = "ci"
+
+[tasks.ci]
+description = "Everything that ci.yml checks, and the dependency licenses"
+dependencies = [
+  "fmt-check",
+  "syn-check",
+  "packaging-check",
+  "quint-check",
+  "lean-isolation",
+  "deny",
+  "check",
+  "no-std",
+  "clippy",
+  "doc",
+  "test",
+  "test-mbt-cache",
+  "xtask-test",
+  "fuzz-check",
+  "package",
+]
+
+# --- Format and lints ---
+
+[tasks.fmt]
+description = "Format all Rust code"
+dependencies = ["fmt-workspace", "fmt-xtask", "fmt-fuzz"]
+
+[tasks.fmt-workspace]
+command = "cargo"
+args = ["fmt", "--all"]
+
+[tasks.fmt-xtask]
+command = "cargo"
+args = ["fmt", "--manifest-path", "tools/xtask/Cargo.toml"]
+
+[tasks.fmt-fuzz]
+command = "cargo"
+args = ["fmt", "--manifest-path", "fuzz/Cargo.toml"]
+
+[tasks.fmt-check]
+description = "Check the format of all Rust code"
+dependencies = ["fmt-check-workspace", "fmt-check-xtask", "fmt-check-fuzz"]
+
+[tasks.fmt-check-workspace]
+command = "cargo"
+args = ["fmt", "--all", "--check"]
+
+[tasks.fmt-check-xtask]
+command = "cargo"
+args = ["fmt", "--manifest-path", "tools/xtask/Cargo.toml", "--check"]
+
+[tasks.fmt-check-fuzz]
+command = "cargo"
+args = ["fmt", "--manifest-path", "fuzz/Cargo.toml", "--check"]
+
+[tasks.clippy]
+description = "Run Clippy on the library crates and on xtask"
+dependencies = ["clippy-workspace", "clippy-xtask"]
+
+[tasks.clippy-workspace]
+command = "cargo"
+args = ["clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"]
+
+[tasks.clippy-xtask]
+command = "cargo"
+args = ["clippy", "--manifest-path", "tools/xtask/Cargo.toml", "--all-targets", "--locked", "--", "-D", "warnings"]
+
+[tasks.doc]
+description = "Build the documentation without warnings"
+command = "cargo"
+args = ["doc", "--workspace", "--no-deps", "--locked"]
+env = { RUSTDOCFLAGS = "-D warnings" }
+
+# --- Builds and tests ---
+
+[tasks.check]
+description = "Check every target of the workspace"
+command = "cargo"
+args = ["check", "--workspace", "--all-targets", "--locked"]
+
+[tasks.no-std]
+description = "Check the no_std crates on the host and on a target without std"
+dependencies = ["no-std-host", "no-std-embedded"]
+
+[tasks.no-std-host]
+command = "cargo"
+args = [
+  "check", "--locked", "--no-default-features",
+  "-p", "fraktor-config-domain", "-p", "fraktor-config-port", "-p", "fraktor-config-kernel", "-p", "fraktor-config",
+]
+
+[tasks.no-std-embedded]
+command = "cargo"
+args = [
+  "check", "--locked", "--no-default-features", "--target", "thumbv7em-none-eabihf",
+  "-p", "fraktor-config-domain", "-p", "fraktor-config-port", "-p", "fraktor-config-kernel", "-p", "fraktor-config",
+]
+
+[tasks.test]
+description = "Run the tests of the workspace"
+command = "cargo"
+args = ["test", "--workspace", "--locked"]
+
+[tasks.test-mbt-cache]
+description = "Replay the Quint traces of itf-cache/"
+command = "cargo"
+args = ["test", "--workspace", "--locked", "--", "--ignored"]
+env = { FRAKTOR_MBT_MODE = "cache" }
+
+[tasks.test-mbt-live]
+description = "Generate Quint traces and replay them (needs `npm ci`)"
+command = "cargo"
+args = ["test", "--workspace", "--locked", "--", "--ignored"]
+env = { FRAKTOR_MBT_MODE = "live" }
+
+[tasks.fuzz-check]
+description = "Check the fuzz targets"
+command = "cargo"
+args = ["check", "--manifest-path", "fuzz/Cargo.toml", "--locked", "--all-targets"]
+
+[tasks.xtask-test]
+description = "Run the tests of xtask"
+command = "cargo"
+args = ["test", "--manifest-path", "tools/xtask/Cargo.toml", "--locked"]
+
+# --- Repository rules ---
+
+[tasks.syn-check]
+description = "Check the source rules"
+command = "cargo"
+args = ["xtask", "syn-check"]
+
+[tasks.packaging-check]
+description = "Check what crates.io needs from every crate"
+command = "cargo"
+args = ["xtask", "check-packaging"]
+
+[tasks.package]
+description = "Build the package of every crate (needs a clean working tree)"
+command = "cargo"
+args = ["package", "--workspace", "--locked"]
+
+[tasks.deny]
+description = "Check the licenses of all dependencies (needs cargo-deny)"
+dependencies = ["deny-workspace", "deny-fuzz", "deny-xtask"]
+
+[tasks.deny-workspace]
+command = "cargo"
+args = ["deny", "check", "licenses"]
+
+[tasks.deny-fuzz]
+command = "cargo"
+args = ["deny", "--config", "fuzz/deny.toml", "--manifest-path", "fuzz/Cargo.toml", "check", "licenses"]
+
+[tasks.deny-xtask]
+command = "cargo"
+args = ["deny", "--config", "deny.toml", "--manifest-path", "tools/xtask/Cargo.toml", "check", "licenses"]
+
+# --- Formal verification ---
+
+[tasks.quint-typecheck]
+description = "Typecheck the Quint specifications (needs `npm ci`)"
+command = "cargo"
+args = ["xtask", "quint-check", "typecheck"]
+
+[tasks.quint-check]
+description = "Check that every Quint specification is registered, cached, and replayed"
+command = "cargo"
+args = ["xtask", "quint-check", "mbt-replays-check"]
+
+[tasks.lean-isolation]
+description = "Check the Lean targets and proofs without running Lean"
+command = "cargo"
+args = ["xtask", "lean-verify", "check-isolation"]

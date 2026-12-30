@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+# Repository automation. A standalone workspace, so its dependencies never enter
+# the root Cargo.lock. Run it from the repository root: cargo xtask <command>
+[package]
+name = "xtask"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.95"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+sha2 = "0.10.9"
+toml = { version = "1.0", default-features = false, features = ["parse", "serde", "std"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[workspace]
+
+# The Lean workflow hashes archives of several hundred megabytes with an unoptimized build of this tool.
+[profile.dev.package.sha2]
+opt-level = 3

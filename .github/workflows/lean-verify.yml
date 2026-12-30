@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Lean Verify
+
+# Translates fraktor-config-domain to Lean 4 with Charon and Aeneas, and checks the proofs against the result.
+# tools/lean/targets/<Name>.json declares each target, and `cargo xtask lean-verify` runs the steps.
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+  schedule:
+    # Also keeps the caches below alive. GitHub evicts a cache that is not read for 7 days.
+    - cron: '41 4 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    # Runs bash with `pipefail`, which the default shell leaves out.
+    shell: bash
+
+concurrency:
+  group: lean-verify-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  AENEAS_DIR: tools/lean/.aeneas
+  AENEAS_RELEASE_TAG: nightly-2026.12.04-bdd300b
+  AENEAS_SHA256: 6cba7e7f82ac6b013419de71f91c769463ad94729e56fb0f9f784cbd5308174d
+  AENEAS_LEAN_BUILD_SHA256: a606103049c98e63c1a11d2833b2dc3550315919f005fea7cb3edf54243ea01f
+  AENEAS_SHA256_ARM64: 4eb4a3a79fb09be7754cd2f13e0c4acf76ed848c56b62de2b78bbb5316789685
+  AENEAS_LEAN_BUILD_SHA256_ARM64: b6f406a39cd49e9e69c72cb789c324e801110131a7d60bad7a656a24f9f246bf
+  # The x86_64 archives are mirrored in the public package
+  # https://github.com/orgs/fraktor-io/packages/container/package/aeneas-mirror
+  AENEAS_GHCR_REPO: fraktor-io/aeneas-mirror
+  AENEAS_GHCR_MANIFEST_DIGEST: sha256:f714694d8cea1276e647a4f06f7629ccf93980d47ff6dd43d4e75fa1c274ce1e
+
+jobs:
+  proofs:
+    name: Lean proofs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/workspace-rust
+
+      - name: Check the targets and the proofs without Lean
+        run: cargo xtask lean-verify check-isolation
+
+      - name: Cache the Aeneas release
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/aeneas-release
+          key: aeneas-release-${{ runner.arch }}-${{ env.AENEAS_SHA256 }}-${{ env.AENEAS_LEAN_BUILD_SHA256 }}
+
+      - name: Fetch and verify the Aeneas release
+        run: cargo xtask lean-verify fetch-aeneas --download-dir "$HOME/aeneas-release" --aeneas-dir "$AENEAS_DIR"
+
+      - name: Install the Charon toolchain
+        run: cargo xtask lean-verify install-charon-toolchain --aeneas-dir "$AENEAS_DIR"
+
+      - name: Translate the Rust code to Lean
+        run: cargo xtask lean-verify extract --out-dir out --aeneas-dir "$AENEAS_DIR"
+
+      # The proofs below are checked against the regenerated Lean, so stale committed Lean is only a warning.
+      - name: Compare the committed Lean with the regenerated Lean
+        run: |
+          if ! cargo xtask lean-verify diff --out-dir out --diff-file out/generated.diff; then
+            echo "::warning::The committed Lean differs from the regenerated Lean; see generated.diff in the artifact."
+          fi
+
+      - name: Use the regenerated Lean
+        run: cargo xtask lean-verify sync-generated --out-dir out
+
+      - name: Cache elan and the Lean toolchain
+        id: elan
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.elan
+          key: elan-v4.5.0-${{ runner.arch }}-${{ hashFiles('tools/lean/lean-toolchain') }}
+
+      - name: Download elan
+        if: steps.elan.outputs.cache-hit != 'true'
+        uses: step-security/action-install-gh-release@6c3978a857c9507ec944b7300ad27b70bed06154 # v4.0.0
+        with:
+          repo: leanprover/elan
+          tag: v4.5.0
+          asset-name: elan-x86_64-unknown-linux-gnu.tar.gz
+          digest: 797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
+
+      - name: Install elan
+        if: steps.elan.outputs.cache-hit != 'true'
+        run: elan-init -y --default-toolchain none
+
+      - name: Put elan on PATH
+        run: echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Cache the Lean dependencies
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            tools/lean/.lake/packages
+            tools/lean/.aeneas/backends/lean/.lake
+          key: lean-deps-${{ runner.arch }}-${{ env.AENEAS_RELEASE_TAG }}-${{ hashFiles('tools/lean/lean-toolchain', 'tools/lean/lake-manifest.json') }}
+
+      - name: Fetch the precompiled Mathlib
+        working-directory: tools/lean
+        run: lake exe cache get
+
+      - name: Cache the proofs
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: tools/lean/.lake/build
+          key: lean-build-${{ runner.arch }}-${{ env.AENEAS_RELEASE_TAG }}-${{ hashFiles('tools/lean/lean-toolchain', 'tools/lean/lake-manifest.json') }}-${{ github.sha }}
+          restore-keys: |
+            lean-build-${{ runner.arch }}-${{ env.AENEAS_RELEASE_TAG }}-${{ hashFiles('tools/lean/lean-toolchain', 'tools/lean/lake-manifest.json') }}-
+
+      - name: Check the proofs
+        run: cargo xtask lean-verify build
+
+      - name: Check the axioms of every theorem
+        run: cargo xtask lean-verify verify-axioms
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: regenerated-lean
+          path: |
+            out/generated.diff
+            out/gen_*
+          if-no-files-found: ignore
+          retention-days: 14
