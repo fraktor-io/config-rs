@@ -10,7 +10,7 @@ exclude = ["fuzz", "tools/xtask"]
 resolver = "2"
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.95"
 license = "Apache-2.0"
@@ -18,10 +18,10 @@ authors = ["Junichi Kato <j5ik2o@gmail.com>"]
 repository = "https://github.com/fraktor-io/config-rs"
 
 [workspace.dependencies]
-fraktor-config-domain = { version = "0.2.0", path = "crates/config/domain" }
-fraktor-config-port = { version = "0.2.0", path = "crates/config/port" }
-fraktor-config-kernel = { version = "0.2.0", path = "crates/config/kernel" }
-fraktor-config-adaptor-std = { version = "0.2.0", path = "crates/config/adaptor-std" }
+fraktor-config-domain = { version = "0.3.0", path = "crates/config/domain" }
+fraktor-config-port = { version = "0.3.0", path = "crates/config/port" }
+fraktor-config-kernel = { version = "0.3.0", path = "crates/config/kernel" }
+fraktor-config-adaptor-std = { version = "0.3.0", path = "crates/config/adaptor-std" }
 
 # From 1.100 on, Cargo turns `unused_crate_dependencies` into this lint, which only warns by default.
 [workspace.lints.cargo]
