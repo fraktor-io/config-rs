@@ -1,5 +1,7 @@
 # fraktor-config
 
+[![crates.io](https://img.shields.io/crates/v/fraktor-config.svg)](https://crates.io/crates/fraktor-config) [![docs.rs](https://docs.rs/fraktor-config/badge.svg)](https://docs.rs/fraktor-config)
+
 Loads the [HOCON](https://github.com/lightbend/config/blob/v1.4.9/HOCON.md) configuration of an application over the
 reference configuration of its modules.
 

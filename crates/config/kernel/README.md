@@ -1,5 +1,7 @@
 # fraktor-config-kernel
 
+[![crates.io](https://img.shields.io/crates/v/fraktor-config-kernel.svg)](https://crates.io/crates/fraktor-config-kernel) [![docs.rs](https://docs.rs/fraktor-config-kernel/badge.svg)](https://docs.rs/fraktor-config-kernel)
+
 A [HOCON](https://github.com/lightbend/config/blob/v1.4.9/HOCON.md) and JSON configuration library without I/O. The
 crate is `#![no_std]` with `alloc`. Its behavior follows Lightbend `config` v1.4.9.
 

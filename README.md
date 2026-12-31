@@ -1,5 +1,7 @@
 # config-rs
 
+[![crates.io](https://img.shields.io/crates/v/fraktor-config.svg)](https://crates.io/crates/fraktor-config) [![docs.rs](https://docs.rs/fraktor-config/badge.svg)](https://docs.rs/fraktor-config)
+
 [HOCON](https://github.com/lightbend/config/blob/v1.4.9/HOCON.md) and JSON configuration for Rust. The behavior follows Lightbend `config` v1.4.9.
 
 - **`no_std` core.** The parser, the resolver, and the query API need only `alloc`.

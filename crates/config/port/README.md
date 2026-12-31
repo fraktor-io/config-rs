@@ -1,5 +1,7 @@
 # fraktor-config-port
 
+[![crates.io](https://img.shields.io/crates/v/fraktor-config-port.svg)](https://crates.io/crates/fraktor-config-port) [![docs.rs](https://docs.rs/fraktor-config-port/badge.svg)](https://docs.rs/fraktor-config-port)
+
 The traits through which [`fraktor-config-kernel`](https://crates.io/crates/fraktor-config-kernel) reaches the
 outside world. The crate is `#![no_std]` with `alloc` and has no dependencies.
 
