@@ -2,7 +2,7 @@
 
 This guide is for maintainers. It describes how a version of the five library crates is prepared, tagged, and published.
 
-Version `0.1.0` of all five crates is on crates.io. It was uploaded by hand, because Trusted Publishing needs a crate that exists. Uploads by the release workflow are switched on: `PUBLISH_CRATES_IO` is `'true'`, and every later `0.x` release goes out through Trusted Publishing without a required reviewer.
+All five crates are on crates.io. The first version, `0.1.0`, was uploaded by hand, because Trusted Publishing needs a crate that exists. Uploads by the release workflow are switched on: `PUBLISH_CRATES_IO` is `'true'`, and every later `0.x` release goes out through Trusted Publishing without a required reviewer.
 
 ## Versions
 
@@ -32,23 +32,13 @@ Without the App, `Lib Bump Version` opens no pull request, and it only warns whe
 
 ## Make a release
 
-1. Run the workflow **Lib Bump Version** on `main` with the next version. Clear **draft** when it is not a rehearsal. The workflow opens the pull request `release/vX.Y.Z`, which changes only `Cargo.toml`, `Cargo.lock`, and `fuzz/Cargo.lock`.
-2. Review the pull request and merge it. The push to `main` verifies the commit and pushes the tag `vX.Y.Z`.
-3. The tag starts **Lib Release**. It packages the crates, seals their SHA-256 digests in `release-manifest.json`, uploads them when `PUBLISH_CRATES_IO` is `'true'`, and creates the GitHub Release. A `v0.*` release is marked as a pre-release.
-4. Edit the notes of the GitHub Release. Describe the upgrade impact of breaking changes, and list each fixed vulnerability with its GHSA or CVE ID.
+Both pull requests of a release go through the merge queue, as [Merge a pull request](../../CONTRIBUTING.md#merge-a-pull-request) describes.
 
-### The first release
-
-The workspace is already at `0.1.0`, and **Lib Bump Version** accepts only a higher version. Push the tag of `0.1.0` yourself, on the commit that the uploaded crates were packaged from:
-
-```sh
-git fetch origin
-sha=2c4009a0609894b0ad19cd99320e486b405d8d7a
-cargo xtask release-gate verify-release --tag v0.1.0 --sha "$sha"
-git push origin "$sha":refs/tags/v0.1.0
-```
-
-Do not tag a later commit. Each package records its commit, so the sealed digests would differ from the checksums on crates.io, and the release would fail. The workflow file at this commit still has uploads switched off, so the tag creates only the GitHub Release.
+1. Open a documentation pull request that updates the version in `README.md`, `SECURITY.md`, and `crates/config/bundle/README.md`, and merge it before the version bump. The bundle README is packaged as the crates.io page of `fraktor-config`, so a later change does not reach the released version. Keep these files out of the version bump, because a bump that changes any other file gets no tag.
+2. Run the workflow **Lib Bump Version** on `main` with the next version. Clear **draft** when it is not a rehearsal. The workflow opens the pull request `release/vX.Y.Z`, which changes only `Cargo.toml`, `Cargo.lock`, and `fuzz/Cargo.lock`.
+3. Review the pull request and merge it through the merge queue. The push to `main` verifies the commit and pushes the tag `vX.Y.Z`.
+4. The tag starts **Lib Release**. It packages the crates, seals their SHA-256 digests in `release-manifest.json`, uploads them when `PUBLISH_CRATES_IO` is `'true'`, and creates the GitHub Release. A `v0.*` release is marked as a pre-release.
+5. Edit the notes of the GitHub Release. Describe the upgrade impact of breaking changes, and list each fixed vulnerability with its GHSA or CVE ID.
 
 ### Rehearse or resume
 
