@@ -1,5 +1,7 @@
 # fraktor-config-adaptor-std
 
+[![crates.io](https://img.shields.io/crates/v/fraktor-config-adaptor-std.svg)](https://crates.io/crates/fraktor-config-adaptor-std) [![docs.rs](https://docs.rs/fraktor-config-adaptor-std/badge.svg)](https://docs.rs/fraktor-config-adaptor-std)
+
 Standard library implementations of the traits in
 [`fraktor-config-port`](https://crates.io/crates/fraktor-config-port).
 

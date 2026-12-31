@@ -1,5 +1,7 @@
 # fraktor-config-domain
 
+[![crates.io](https://img.shields.io/crates/v/fraktor-config-domain.svg)](https://crates.io/crates/fraktor-config-domain) [![docs.rs](https://docs.rs/fraktor-config-domain/badge.svg)](https://docs.rs/fraktor-config-domain)
+
 Value objects and pure judgments for [HOCON](https://github.com/lightbend/config/blob/v1.4.9/HOCON.md) configuration.
 The crate is `#![no_std]`, does not allocate, and has no dependencies.
 
