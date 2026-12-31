@@ -187,6 +187,7 @@ impl ConfigValue {
         | _ => self.clone(),
       },
       | MergeDecision::DelayMerge => delay_merge(self.clone(), fallback.clone()),
+      | MergeDecision::CloseWinner if !self.is_resolved() => delay_merge(self.clone(), fallback.clone()),
       | MergeDecision::CloseWinner => self.with_ignores_fallbacks(),
       | MergeDecision::KeepWinner | MergeDecision::KeepAbsent => self.clone(),
       | MergeDecision::TakeFallback => fallback.clone(),
@@ -211,6 +212,14 @@ impl ConfigValue {
     match self {
       | Self::Object(obj) => Self::Object(obj.with_ignores_fallbacks()),
       | other => other.clone(),
+    }
+  }
+
+  /// What an object has at `key`.
+  pub(crate) fn entry(&self, key: &str) -> Option<&Self> {
+    match self {
+      | Self::Object(object) => object.get(key),
+      | _ => None,
     }
   }
 

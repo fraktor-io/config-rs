@@ -132,6 +132,9 @@ fn a_reference_reads_an_entry_of_an_object_that_has_replaced_a_value() {
   let rows = [
     ("g = 9, h = 7, g.c = ${?h}, g.d = ${?g.c}", r#"{"g":{"c":7,"d":7},"h":7}"#),
     ("h = 7, g.c = ${?h}, g.d = ${?g.c}", r#"{"g":{"c":7,"d":7},"h":7}"#),
+    // The jar gives `a` a value in the second one only, so the names of the fields decide.
+    ("a = ${?c.m}, c = 1, c.m = ${?h}, h = 2", r#"{"a":2,"c":{"m":2},"h":2}"#),
+    ("a = ${?p.m}, p = 1, p.m = ${?h}, h = 2", r#"{"a":2,"h":2,"p":{"m":2}}"#),
   ];
   assert_outcomes(with_env, &rows);
   assert_outcomes(without_env, &rows);

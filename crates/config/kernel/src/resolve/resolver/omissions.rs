@@ -5,15 +5,12 @@
 use alloc::{string::String, vec::Vec};
 use core::mem::replace;
 
-use fraktor_config_domain::{
-  env::{EnvLookup, KnownOmission, OmissionMemory},
-  merge::ValueKind,
-};
+use fraktor_config_domain::env::{EnvLookup, KnownOmission, OmissionMemory};
 
 use super::Resolver;
 use crate::{
   resolve::{remembered::Remembered, resolved_slot::ResolvedSlot, stack_progress::StackProgress},
-  value::{ConfigObject, ConfigPath, ConfigValue, Unresolved},
+  value::{ConfigObject, ConfigPath, ConfigValue},
 };
 
 impl Resolver<'_> {
@@ -126,12 +123,6 @@ impl Resolver<'_> {
     self.gone.retain(is_kept);
     let id_paths = &self.id_paths;
     self.whole_values.retain(|&id, _| !id_paths[id as usize].segments().starts_with(field));
-  }
-
-  /// Whether a field inside the one at `path` is being evaluated.
-  fn is_evaluated_below(&self, path: &[String]) -> bool {
-    let mut visits = self.visit_stack.as_slice().iter().filter_map(|&id| self.id_paths.get(id as usize));
-    visits.any(|visit| visit.len() > path.len() && visit.segments().starts_with(path))
   }
 
   /// Begins the first of `layers` in the innermost merge stack.
@@ -249,37 +240,20 @@ impl Resolver<'_> {
     matches!(known, Some(ResolvedSlot::Value(value)) if !matches!(value, ConfigValue::Object(_) | ConfigValue::Unresolved(_)))
   }
 
-  /// Whether no reference is being followed that stands in the object at `field`, or outside of it.
-  fn follows_nothing_inside(&self, field: &[String]) -> bool {
-    let stack = self.stacks.iter().rev().find(|stack| stack.field == field);
-    self.followed.len() == stack.map_or(0, |stack| stack.followed)
-  }
-
-  /// Whether an object around `path` has replaced a value of another kind. Only told with an environment.
+  /// Whether an object around `path` has replaced a value of another kind. While the entry itself is evaluated, a value
+  /// of it in a lower layer comes first. Only told with an environment.
   pub(super) fn is_in_replacing_object(&mut self, path: &[String]) -> bool {
-    if self.env.is_none() {
+    if self.env.is_none() || !self.has_replaced_around(path) {
       return false;
     }
-    let mut object = self.root;
-    let mut has_replaced = false;
-    for (index, key) in path.iter().enumerate() {
-      has_replaced |= object.value_kind() == ValueKind::ClosedObject;
-      match object.get(key) {
-        | Some(ConfigValue::Object(child)) => object = child,
-        | Some(ConfigValue::Unresolved(Unresolved::DelayedMerge(..))) if index + 1 < path.len() => {
-          let field = &path[..=index];
-          if !has_replaced && !self.replacing.contains(field) {
-            if self.follows_nothing_inside(field) && !self.is_evaluated_below(path) {
-              let _ = self.unsure_objects.insert(field.to_vec());
-            }
-            return false;
-          }
-          return has_replaced || !self.is_defined_below(field, path);
-        },
-        | value => return has_replaced && value.is_some(),
-      }
-    }
-    has_replaced
+    let is_evaluated = self.visit_stack.as_slice().iter().any(|&id| self.id_paths[id as usize].segments() == path);
+    !is_evaluated || !(1..path.len()).any(|depth| self.is_defined_below(&path[..depth], path))
+  }
+
+  /// Whether a lookup of `path` finds an entry that stands above a value which hides the rest of an object around it.
+  pub(super) fn has_replaced_around(&mut self, path: &[String]) -> bool {
+    let root = self.root;
+    path.first().and_then(|key| root.get(key)).is_some_and(|value| self.has_hidden_below_entry(value, path, 1))
   }
 }
 

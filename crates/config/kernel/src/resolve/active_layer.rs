@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use alloc::{string::String, vec::Vec};
+use core::cell::Cell;
 
 use fraktor_config_domain::resolve::{StackScope, StackWindow};
 
@@ -20,8 +21,13 @@ pub(super) struct ActiveLayer {
   pub(super) stack_height: usize,
   /// Whether this layer is a concatenation and the only definition of `field`.
   pub(super) is_only_append: bool,
+  /// Whether this layer belongs to an entry of an object that is the value of other fields as well.
+  pub(super) is_carried: bool,
   /// The layers around this one that can still add something to `below`.
   pub(super) scope: StackScope,
+  /// Whether a path that was looked up while this layer was active overlaps with `field`. What this layer gives depends
+  /// on `below` only then.
+  pub(super) is_met: Cell<bool>,
 }
 
 impl ActiveLayer {
@@ -33,11 +39,31 @@ impl ActiveLayer {
     let stack_height = layers.len();
     let is_only_append = matches!(layers, [ConfigValue::Unresolved(Unresolved::Concatenation(..))]);
     let looks_back = matches!(layers[index], ConfigValue::Unresolved(_));
-    Self { field: field.to_vec(), below, looks_back, is_apart, stack_height, is_only_append, scope }
+    Self {
+      field: field.to_vec(),
+      below,
+      looks_back,
+      is_apart,
+      stack_height,
+      is_only_append,
+      is_carried: false,
+      scope,
+      is_met: Cell::new(false),
+    }
   }
 
   /// The layer of the entry `field` in an object that is the value of other fields as well.
   pub(super) const fn of_entry(field: Vec<String>, below: Vec<ConfigValue>, scope: StackScope) -> Self {
-    Self { field, below, looks_back: true, is_apart: false, stack_height: 1, is_only_append: false, scope }
+    Self {
+      field,
+      below,
+      looks_back: true,
+      is_apart: false,
+      stack_height: 1,
+      is_only_append: false,
+      is_carried: true,
+      scope,
+      is_met: Cell::new(false),
+    }
   }
 }

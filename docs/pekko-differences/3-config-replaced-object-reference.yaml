@@ -7,6 +7,8 @@ current_behavior: >-
   `g.d` out, or gives it the environment variable `g.c` when there is one. Without `g = 9` it gives `g.d` the 7.
   In fraktor, `g.d` is 7 in all of these cases, because `HOCON.md` lets the environment answer only when the
   configuration tree has no value. `crates/config/kernel/tests/config_layered_omission_test.rs` records both documents.
+  The jar also depends on the names of the fields. In `a = ${?c.m}, c = 1, c.m = ${?h}, h = 2` it leaves `a` out, and with
+  `p` instead of `c` it gives `a` the 2. In fraktor, `a` is 2 for both names (#10).
 issue: '#3'
 resolution_plan: >-
   Keep. A number that is overridden should not change what a reference to the overriding object reads.

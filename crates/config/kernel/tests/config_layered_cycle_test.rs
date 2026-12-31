@@ -8,7 +8,9 @@
 
 mod support;
 
-use fraktor_config_kernel::{include::IncludeOptions, resolve::ResolveOptions, Config, ConfigError};
+use fraktor_config_kernel::{
+  include::IncludeOptions, resolve::ResolveOptions, value::ConfigValue, Config, ConfigError,
+};
 use fraktor_config_port::{ConfigSource, IncludeError, IncludeOutcome, IncludeRequest, IncludeResolver, SourceSyntax};
 
 use support::{assert_outcomes, NamedAfterPaths};
@@ -225,8 +227,164 @@ fn unresolved_lower_layers_below_entry_lookback_match_across_env_modes() {
   );
 }
 
+/// `Config::with_fallback` keeps the hidden value as well as the parser does, and the entries stay readable before the
+/// resolve.
+#[test]
+fn an_unresolved_object_keeps_the_value_that_it_hides_in_a_fallback() {
+  let merge = |winner: &str, fallback: &str| {
+    Config::parse_str(winner).unwrap().with_fallback(&Config::parse_str(fallback).unwrap())
+  };
+  let rows = [
+    ("p.c.y = ${?u}, p.c.y = ${p.c}", "p = 1", "unresolved"),
+    ("a = ${c.m}, c.m.y = ${?u}, c.m.y = ${c.m}", "c = 1", "unresolved"),
+    ("p.c.y = ${?u}, p.c.y = ${p.c}", "p = {}", r#"{"p":{"c":{"y":{}}}}"#),
+    ("p.c = ${?u}, p.z = 2", "p = 1", r#"{"p":{"z":2}}"#),
+    ("c.y = ${?u}, c.y = ${c}", "c = 1", r#"{"c":{"y":{}}}"#),
+  ];
+  for (winner, fallback, expected) in rows {
+    let config = merge(winner, fallback);
+    assert_eq!(outcome(config.resolve_with(ResolveOptions::default())), expected, "{winner} over {fallback}");
+    assert_eq!(outcome(config.resolve_with_env(ResolveOptions::default(), &VARIABLES)), expected);
+  }
+  let config = merge("p.c = ${?u}, p.z = 2", "p = 1");
+  assert_eq!(config.has_path("p.z"), Ok(true));
+  assert_eq!(config.get_int("p.z"), Ok(2));
+}
+
+/// An object that stands above a value of another kind ignores later fallbacks, also when it is read before the resolve.
+#[test]
+fn an_unresolved_object_above_a_hidden_value_ignores_fallbacks_once_it_is_read() {
+  let fallback = Config::parse_str("k = 9").unwrap();
+  let read = |hocon: &str| {
+    let config = Config::parse_str(hocon).unwrap();
+    assert_eq!(config.has_path("p"), Ok(true));
+    let sub_config = config.get_config("p").unwrap();
+    assert_eq!(config.get_value("p"), config.get_object("p").map(ConfigValue::Object));
+    outcome(sub_config.with_fallback(&fallback).resolve_with(ResolveOptions::default()))
+  };
+  assert_eq!(read("p = 1, p.c = ${?u}, p.z = 2"), r#"{"z":2}"#);
+  assert_eq!(read("p = 1, p { c = ${?u}, z = 2 }"), r#"{"z":2}"#);
+  assert_eq!(read("p.c = ${?u}, p.z = 2"), r#"{"k":9,"z":2}"#);
+  // A reference that may add entries leaves the object incomplete.
+  let config = Config::parse_str("p = ${?h}, p.c = ${?u}, p.z = 2").unwrap();
+  assert_eq!(config.get_config("p"), Err(ConfigError::NotResolved { path: "p".to_owned() }));
+}
+
+/// The layers of `y` stand in one object here, so the reference reads the end of the stack of `y`. The value that this
+/// object hides stands in the field that the reference names, and not around it.
+#[test]
+fn a_value_hidden_by_the_whole_object_leaves_the_cycle_open() {
+  let rows = [
+    ("c = 1, c { y = ${?u}, y = ${c} }", r#"{"c":{"y":{}}}"#),
+    ("c = 1, c = { y = ${?u}, y = ${c} }", r#"{"c":{"y":{}}}"#),
+    ("c = 1, c { y = ${?u}, y = ${?c} }", r#"{"c":{"y":{}}}"#),
+    ("c = ${?h}, h = 1, c { y = ${?u}, y = ${c} }", r#"{"c":{"y":{}},"h":1}"#),
+    ("p = ${?u}, p { c = 1, c { y = ${?u}, y = ${p.c} } }", r#"{"p":{"c":{"y":{}}}}"#),
+    ("p = { c = 1 }, p = ${?u}, p { c.y = ${?u}, c.y = ${p.c} }", r#"{"p":{"c":{"y":{}}}}"#),
+    // Written as two layers of `c`, the same entries close the cycle.
+    ("c = 1, c.y = ${?u}, c.y = ${c}", "unresolved"),
+    ("p = ${?u}, p { c = 1, c.y = ${?u}, c.y = ${p.c} }", "unresolved"),
+  ];
+  assert_outcomes(without_env, &rows);
+  assert_outcomes(with_empty_env, &rows);
+  assert_outcomes(with_env, &rows);
+}
+
+/// A closed object, or a value of another kind, ends the stack of the entry. A hidden value below it does not count.
+#[test]
+fn a_layer_that_ends_the_stack_of_an_entry_covers_the_hidden_value_below_it() {
+  let rows = [
+    (
+      "p = { c = 1 }, p = ${?u}, p { c.m = 1, c.m = {}, c.m.y = ${?u}, c.m.y = ${p.c.m} }",
+      r#"{"p":{"c":{"m":{"y":{}}}}}"#,
+    ),
+    ("p = ${?u}, p = {c = 1}, p.c.m = 1, p { c.m.y = ${?u}, c.m.y = ${p.c.m} }", r#"{"p":{"c":{"m":{"y":{}}}}}"#),
+    ("p = 1, p = ${?h}, p { c.y = ${?u}, c.y = ${p.c} }, h = {c = 1}", r#"{"h":{"c":1},"p":{"c":{"y":{}}}}"#),
+  ];
+  assert_outcomes(without_env, &rows);
+  assert_outcomes(with_empty_env, &rows);
+  assert_outcomes(with_env, &rows);
+}
+
+/// The concatenation resolves `g`, after which the variable `g.c` can answer. `d.x` was read before that.
+#[test]
+fn a_variable_that_shows_during_a_lookup_leaves_the_value_that_was_read() {
+  let hocon = "g.c = ${?unset}, b = ${?g.c}, d = { x = 99 }, d = ${?b}, d = { k = ${?g} } { m = 1 }, d = ${?b}, \
+               a = ${?d.x}, a = ${?unset}";
+  assert_eq!(with_env(hocon), r#"{"a":99,"d":{"k":{},"m":1},"g":{}}"#);
+  assert_eq!(without_env(hocon), r#"{"a":99,"d":{"k":{},"m":1,"x":99},"g":{}}"#);
+}
+
+/// A list with a reference that has no value fails the resolve below an object that still has references to resolve. An
+/// object without references takes the place of the list before the resolve starts.
+#[test]
+fn an_unresolved_object_keeps_the_list_that_it_hides() {
+  let rows = [
+    ("p = [${missing}], p.c = ${?u}", "unresolved"),
+    ("p = [${p}], p.c = ${?u}", "unresolved"),
+    ("p = [${missing}], p.c = ${p.d}, p.d = 2", "unresolved"),
+    ("p = [${missing}], p = {c = 1}", r#"{"p":{"c":1}}"#),
+  ];
+  assert_outcomes(without_env, &rows);
+  assert_outcomes(with_empty_env, &rows);
+  assert_outcomes(with_env, &rows);
+}
+
+/// `p = ${p.z}` reads the entry below its own layer, and `${?p}` in that entry leads back to the object there. An entry
+/// with one definition has nothing else to read, so the cycle is closed and the required reference has no value (#10).
+#[test]
+fn an_entry_that_leads_back_to_the_object_below_its_reader_closes_the_cycle() {
+  let rows = [
+    ("p.z = ${?p}, p = ${p.z}", "unresolved"),
+    ("p.z = ${?p}, p.k = 1, p = ${p.z}", "unresolved"),
+    ("p.z = ${?q}, q = ${?p}, p = ${p.z}", "unresolved"),
+    ("p.z = ${?p}, p = ${?u}, p = ${p.z}", "unresolved"),
+    ("p = {}, p.z = ${?p}, p = ${p.z}", "unresolved"),
+    ("p.z = ${?p}, p = ${?p.z}", r#"{"p":{}}"#),
+    // A second definition answers, and an object that is written there is a value of its own.
+    ("p.z = ${?u}, p.z = ${?p}, p = ${p.z}", r#"{"p":{"z":{}}}"#),
+    ("p.z = {k = 1}, p.z = ${?p}, p = ${p.z}", r#"{"p":{"k":1,"z":{"k":1,"z":{"k":1}}}}"#),
+    ("p.z = {m = ${?p}}, p = ${p.z}", r#"{"p":{"z":{}}}"#),
+  ];
+  assert_outcomes(without_env, &rows);
+  assert_outcomes(with_empty_env, &rows);
+  assert_outcomes(with_env, &rows);
+}
+
+/// `b01 = ${?b02}, b01 = ${?b02}, ...` down to `${?p.q}`, where `p.x` and `p.q.x` close a cycle through all levels.
+fn repeated_layers(levels: usize) -> (String, String) {
+  let names: Vec<String> = (1..=levels).map(|level| format!("b{level:02}")).collect();
+  let targets = names.iter().skip(1).map(String::as_str).chain(["p.q"]);
+  let layers: String = names.iter().zip(targets).map(|(name, to)| format!("{name} = ${{?{to}}}, ").repeat(2)).collect();
+  let objects: String = names.iter().map(|name| format!(r#""{name}":{{}},"#)).collect();
+  (format!("{layers}p.x = ${{?b01.x}}, p.q.x = ${{?p.x}}"), format!(r#"{{{objects}"p":{{"q":{{}}}}}}"#))
+}
+
+/// Each level has two equal layers. Following both of them to the end would double the steps at each level, and take
+/// more than the default limit of 100,000 from 12 levels on (#10).
+#[test]
+fn repeated_optional_layers_do_not_double_the_steps_at_each_level() {
+  for levels in [2, 12, 15, 20] {
+    let (hocon, expected) = repeated_layers(levels);
+    for resolve in [without_env, with_empty_env, with_env] {
+      assert_eq!(resolve(&hocon), expected, "{levels} levels");
+    }
+  }
+}
+
+#[test]
+fn the_steps_of_repeated_optional_layers_stay_far_below_the_limit() {
+  for (levels, max_steps) in [(5, 500), (10, 1000), (20, 3000)] {
+    let (hocon, expected) = repeated_layers(levels);
+    let options = ResolveOptions::default().with_max_steps(max_steps);
+    let resolved = Config::parse_str(&hocon).and_then(|config| config.resolve_with_env(options, &VARIABLES));
+    assert_eq!(outcome(resolved), expected, "{levels} levels in {max_steps} steps");
+  }
+}
+
 /// Re-entering a field with a multi-layer merge stack while resolving its enclosing object yields omission rather than
-/// closing a cycle, unless the layer is a single-layer stack, reached by lookback, or inside a closed object (#10).
+/// closing a cycle, unless the layer is a single-layer stack, reached by lookback, or stands above a value that an
+/// object around it hides (#10).
 #[test]
 fn reentering_a_multi_layer_field_resolves_its_enclosing_object() {
   let rows = [
@@ -243,6 +401,27 @@ fn reentering_a_multi_layer_field_resolves_its_enclosing_object() {
     ("p = ${?u}, p { c = 1, c.y = ${?u}, c.y = ${p.c} }", "unresolved"),
     ("p = ${?u}, p { c = 1, c.y = ${?u}, c.y = ${?p.c} }", r#"{"p":{"c":{}}}"#),
     ("a = ${?u}, a { p = ${?u}, p { c = 1, c.y = ${?u}, c.y = ${a.p.c} } }", "unresolved"),
+    // The object that is merged on top keeps hiding the value below it, one level up or behind another layer.
+    ("a = ${c.m}, c = 1, c.m.y = ${?u}, c.m.y = ${c.m}", "unresolved"),
+    ("c = 1, c.m.y = ${?u}, c.m.y = ${c.m}, a = ${c.m}", "unresolved"),
+    ("c = 1, c.m.y = ${?u}, c.m.y = ${c.m}", "unresolved"),
+    ("c = 1, c.m.y = ${?u}, c.m.y = ${?c.m}", r#"{"c":{"m":{}}}"#),
+    ("p = 1, p = ${?u}, p { c.y = ${?u}, c.y = ${p.c} }", "unresolved"),
+    ("p = 1, p = ${?u}, p { c.y = ${?u}, c.y = ${?p.c} }", r#"{"p":{"c":{}}}"#),
+    ("p = 1, p { c.y = ${?u}, c.y = ${p.c} }", "unresolved"),
+    ("p = 1, p = ${?q}, q = {z = 1}, p { c.y = ${?u}, c.y = ${p.c} }", "unresolved"),
+    ("p = ${?h}, h = 1, p { c.y = ${?u}, c.y = ${p.c} }", "unresolved"),
+    // The hidden value stands in an object below the entry.
+    ("p = ${?u}, p = {c = 1}, p { c.m.y = ${?u}, c.m.y = ${p.c.m} }", "unresolved"),
+    ("p = {c = 1}, p = ${?u}, p { c.m.y = ${?u}, c.m.y = ${p.c.m} }", "unresolved"),
+    ("p = {c = 1}, p = ${?u}, p.c = ${?u}, p { c.m.y = ${?u}, c.m.y = ${p.c.m} }", "unresolved"),
+    ("p = ${?u}, p { c = 1, c = ${?u}, c.m.y = ${?u}, c.m.y = ${p.c.m} }", "unresolved"),
+    // Without a hidden value, or with a resolved object in between, the reference reads the end of the stack.
+    ("a = ${c.m}, c.m.y = ${?u}, c.m.y = ${c.m}", r#"{"a":{"y":{}},"c":{"m":{"y":{}}}}"#),
+    ("a = ${c.m}, c = 1, c = {}, c.m.y = ${?u}, c.m.y = ${c.m}", r#"{"a":{"y":{}},"c":{"m":{"y":{}}}}"#),
+    ("p = ${?u}, p { c.y = ${?u}, c.y = ${p.c} }", r#"{"p":{"c":{"y":{}}}}"#),
+    ("p = 1, p = {}, p { c.y = ${?u}, c.y = ${p.c} }", r#"{"p":{"c":{"y":{}}}}"#),
+    ("p = 1, p = {}, p = ${?u}, p { c.y = ${?u}, c.y = ${p.c} }", r#"{"p":{"c":{"y":{}}}}"#),
     ("p = ${?u}, p { c = 1, c.y = 2, c.y = ${p.c} }", r#"{"p":{"c":{"y":{"y":2}}}}"#),
     (
       "p = { c = 1, c.z = 2 }, p = ${?q}, q = { c = { y = ${?u}, y = ${p.c} } }",

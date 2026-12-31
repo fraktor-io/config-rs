@@ -2,6 +2,7 @@
 
 //! Lazy memoized substitution resolver backed by `fraktor-config-domain::resolve`.
 
+mod links;
 mod lookup;
 mod omissions;
 mod whole_value;
@@ -28,7 +29,7 @@ use fraktor_config_domain::{
 use fraktor_config_port::EnvProvider;
 
 use self::{
-  lookup::{Lookup, LowerLayers},
+  lookup::{Lookup, LookupLinks, OtherLayers},
   whole_value::WholeValue,
 };
 use crate::{
@@ -118,10 +119,10 @@ pub(crate) fn resolve_object(
     replacing: BTreeSet::new(),
     unsure_objects: BTreeSet::new(),
     is_probing: false,
+    asks_for_entry: false,
     walks: Vec::new(),
     walk_cut: CycleCut::new(),
     entered: Vec::new(),
-    closed_objects: Vec::new(),
     carriers: ObjectCarriers::new(),
     scope: StackScope::document(),
     chain: ReferenceChain::new(),
@@ -166,14 +167,14 @@ struct Resolver<'a> {
   unsure_objects: BTreeSet<Vec<String>>,
   /// Whether the layers below an entry are being searched for it.
   is_probing: bool,
+  /// Whether a lookup only asks if another layer has the entry.
+  asks_for_entry: bool,
   /// The lookups that are under way, the outermost first.
   walks: Vec<PathWalk>,
   /// The layers of the outermost lookup from which it looked back. What it found above one of them holds only there.
   walk_cut: CycleCut,
   /// The objects around the entry that is being evaluated, the outermost first.
   entered: Vec<EnteredObject>,
-  /// Paths of enclosing `ClosedObject` layers currently being evaluated, the outermost first.
-  closed_objects: Vec<Vec<String>>,
   /// The layers that the innermost list or object is the value of.
   carriers: ObjectCarriers,
   /// The layers of the current reading of the document.
@@ -203,21 +204,13 @@ impl Resolver<'_> {
     prefix: &mut Vec<String>,
     use_memo: bool,
   ) -> Result<ConfigObject, ConfigError> {
-    let is_closed = obj.value_kind() == ValueKind::ClosedObject;
-    if is_closed {
-      self.closed_objects.push(prefix.clone());
-    }
     let mut ordered: Vec<_> = obj.entries().iter().collect();
     let mask = FieldOrder::mask(ordered.len());
     ordered.sort_by_cached_key(|(key, value)| {
       let hash = key.encode_utf16().fold(0, FieldOrder::extend);
       (FieldOrder::rank(hash, mask), value.first_position())
     });
-    let result = self.resolve_in_order(obj, ordered, prefix, use_memo);
-    if is_closed {
-      let _ = self.closed_objects.pop();
-    }
-    result
+    self.resolve_in_order(obj, ordered, prefix, use_memo)
   }
 
   fn resolve_in_order<'v>(
@@ -288,20 +281,10 @@ impl Resolver<'_> {
       if !self.reference_visits.closes_cycle(place) {
         return self.eval_entry(path, value, false, false);
       }
-      // Re-entering the field while resolving its parent reads the field's own lower layers.
-      if let Some(place) = self.visibility(path.segments(), self.chain.reentry_start()).looks_back_from() {
-        let below = self.layers_below(place, &mut Vec::new())?;
-        return match self.eval_delayed_merge(path, &below, value.origin())? {
-          | ResolvedSlot::Omitted
-            if self.active_layers[place].stack_height == 1
-              || self.is_reached_by_look_back(place)
-              || self.is_in_closed_object(path.segments()) =>
-          {
-            Err(ConfigError::Cycle { chain: self.build_cycle_chain(node_id) })
-          },
-          | slot => Ok(slot),
-        };
-      }
+      return self.reenter_field(path, node_id, value.origin());
+    }
+    if let Some(visit) = self.visit_below_layers(path).filter(|_| value.merge_layers().len() == 1) {
+      return Err(ConfigError::Cycle { chain: self.build_cycle_chain(visit) });
     }
     self.push_node(node_id)?;
     let private_before = self.private_omissions;
@@ -312,6 +295,48 @@ impl Resolver<'_> {
       self.remember(path, &slot, value, is_final, private_before);
     }
     Ok(slot)
+  }
+
+  /// The visit of the entry at `path` that a reference has entered below some layers of an object around it, when a
+  /// later reference leads back to that object. The entry has the same definition there.
+  fn visit_below_layers(&self, path: &ConfigPath) -> Option<u32> {
+    let visits = self.visit_stack.as_slice();
+    let place = visits.iter().rposition(|&id| self.id_paths[id as usize] == *path)?;
+    self.reference_visits.closes_cycle(place).then_some(visits[place])
+  }
+
+  /// Reads the field at `path`, visited as `node_id`, once more while it is evaluated. The object around it that a
+  /// reference reads leads there, and the lower layers of the field answer. When that object stands above a value which
+  /// hides the rest of an object around it, an entry without a value closes the cycle.
+  fn reenter_field(&mut self, path: &ConfigPath, node_id: u32, origin: &Origin) -> Result<ResolvedSlot, ConfigError> {
+    if let Some(place) = self.reentered_layer(path.segments()) {
+      let below = self.layers_below(place, &mut LookupLinks::new(self.active_layers.len()))?;
+      let slot = self.eval_delayed_merge(path, &below, origin)?;
+      let closes_cycle = matches!(slot, ResolvedSlot::Omitted)
+        && (self.active_layers[place].stack_height == 1
+          || self.is_reached_by_look_back(place)
+          || (!below.is_empty() && self.is_visit_above_hidden()));
+      if !closes_cycle {
+        return Ok(slot);
+      }
+    }
+    Err(ConfigError::Cycle { chain: self.build_cycle_chain(node_id) })
+  }
+
+  /// Whether the field that was entered last stands above a value which hides the rest of an object around it.
+  fn is_visit_above_hidden(&mut self) -> bool {
+    let last = self.visit_stack.as_slice().last().map(|&id| self.id_paths[id as usize].clone());
+    last.is_some_and(|path| self.has_replaced_around(path.segments()))
+  }
+
+  /// The place of the layer of `field` that its evaluation has reached. Layers of the objects around it that were
+  /// entered later belong to the reference that leads back.
+  fn reentered_layer(&self, field: &[String]) -> Option<usize> {
+    let start = self.chain.reentry_start();
+    let own = self.active_layers.iter().rposition(|layer| layer.field == field && layer.looks_back);
+    own
+      .filter(|&place| place >= start && !self.active_layers[place].is_carried)
+      .or_else(|| self.visibility(field, start).looks_back_from())
   }
 
   /// Evaluates the value at `path`. When an object around it is the value of other fields as well, `a = ${b}`, the
@@ -553,7 +578,7 @@ impl Resolver<'_> {
     )? {
       return self.finish_substitution(slot, reference);
     }
-    let raw_target = match self.lookup(reference, &mut Vec::new())? {
+    let raw_target = match self.lookup(reference, &mut LookupLinks::new(self.active_layers.len()))? {
       | Lookup::Tree(value) => Some(value),
       | Lookup::Environment(value) => return self.finish_substitution(ResolvedSlot::Value(value), reference),
       | Lookup::Missing => None,
@@ -655,17 +680,12 @@ impl Resolver<'_> {
     }
   }
 
-  /// Whether an enclosing object layer currently being evaluated for `path` replaced a non-object value.
-  fn is_in_closed_object(&self, path: &[String]) -> bool {
-    self.closed_objects.iter().any(|closed| closed.len() < path.len() && path.starts_with(closed))
-  }
-
   /// Whether a later reader may still find what an optional reference lacks here that leads back to the field at
   /// `place`. When the lookup leads back to an entry itself (rather than an enclosing object), the omission stays open
   /// only if the entry is not the caller's own field and another layer in the merge stack defines it.
-  fn stays_open(&self, place: usize, entry: Option<LowerLayers>) -> bool {
+  fn stays_open(&self, place: usize, entry: Option<OtherLayers>) -> bool {
     let is_own_entry = place + 1 == self.visit_stack.len();
-    entry.is_none_or(|lower| !is_own_entry && lower == LowerLayers::HaveValue)
+    entry.is_none_or(|lower| !is_own_entry && lower == OtherLayers::HaveValue)
   }
 
   /// Whether the layer at `place` belongs to the field whose reference is being evaluated, or to an entry of that field.
@@ -751,7 +771,11 @@ impl Resolver<'_> {
       if self.walks.iter().any(|walk| walk.has_left(place)) {
         continue;
       }
-      visibility.observe(place, path.starts_with(&layer.field), layer.field.starts_with(path), layer.looks_back);
+      let (is_inside, is_around) = (path.starts_with(&layer.field), layer.field.starts_with(path));
+      if is_inside || is_around {
+        layer.is_met.set(true);
+      }
+      visibility.observe(place, is_inside, is_around, layer.looks_back);
     }
     visibility
   }
@@ -1016,6 +1040,7 @@ impl Resolver<'_> {
     origin: &Origin,
   ) -> Result<ResolvedSlot, ConfigError> {
     let mut winner: Option<ConfigValue> = None;
+    let mut repeated = None;
     for (index, layer) in layers.iter().enumerate() {
       let visible = match (&winner, layer) {
         | (Some(ConfigValue::Object(above)), ConfigValue::Object(below)) => {
@@ -1024,14 +1049,24 @@ impl Resolver<'_> {
         | _ => Cow::Borrowed(layer),
       };
       self.enter_stack_layer(&layers[index..]);
-      let slot = match self.known_layer(current_path, layers, index) {
-        | Some(known) => ResolvedSlot::Value(known),
-        | None => self.with_omissions(self.omissions.enter_layer(), |resolver| {
+      let exposures = self.exposures;
+      let (slot, is_met) = match (self.known_layer(current_path, layers, index), repeated.take()) {
+        | (Some(known), _) => (ResolvedSlot::Value(known), true),
+        | (None, Some(slot)) => (slot, false),
+        | (None, None) => self.with_omissions(self.omissions.enter_layer(), |resolver| {
           resolver.in_layer(current_path.segments(), layers, index, |resolver| {
-            resolver.eval_value(current_path, &visible, false)
+            let slot = resolver.eval_value(current_path, &visible, false)?;
+            Ok((slot, resolver.active_layers.last().is_none_or(|layer| layer.is_met.get())))
           })
         })?,
       };
+      // The same reference gives the same in the next layer, unless a variable can answer now that could not before.
+      // Evaluating it there again would double the steps at each level of `a = ${?b}, a = ${?b}`.
+      let is_reference = matches!(layer, ConfigValue::Unresolved(Unresolved::Substitution { .. }));
+      let is_same_below = is_reference && !is_met && self.exposures == exposures;
+      if is_same_below && layers.get(index + 1) == Some(layer) {
+        repeated = Some(slot.clone());
+      }
       let ResolvedSlot::Value(value) = slot else {
         continue;
       };

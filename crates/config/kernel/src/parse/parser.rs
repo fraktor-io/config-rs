@@ -662,7 +662,7 @@ fn try_merge_pair(
       let _ = entries.insert(key, ParsedValue::Object(inc_obj));
       None
     },
-    | Some(existing @ ParsedValue::Scalar(ConfigValue::Unresolved(_))) if !inc_obj.replaced => {
+    | Some(existing) if !inc_obj.replaced && (is_unresolved_parsed(&existing) || inc_obj.has_unresolved()) => {
       let combined = delay_merge(materialize_value(ParsedValue::Object(inc_obj)), materialize_value(existing));
       let _ = entries.insert(key, ParsedValue::Scalar(combined));
       None
