@@ -10,7 +10,7 @@ use fraktor_config_domain::env::{EnvLookup, KnownOmission, OmissionMemory};
 use super::Resolver;
 use crate::{
   resolve::{remembered::Remembered, resolved_slot::ResolvedSlot, stack_progress::StackProgress},
-  value::{ConfigObject, ConfigPath, ConfigValue, Unresolved},
+  value::{ConfigObject, ConfigPath, ConfigValue},
 };
 
 impl Resolver<'_> {
@@ -252,17 +252,8 @@ impl Resolver<'_> {
 
   /// Whether a lookup of `path` finds an entry that stands above a value which hides the rest of an object around it.
   pub(super) fn has_replaced_around(&mut self, path: &[String]) -> bool {
-    let mut object = self.root;
-    for (index, key) in path.iter().enumerate() {
-      match object.get(key) {
-        | Some(ConfigValue::Object(child)) => object = child,
-        | Some(ConfigValue::Unresolved(Unresolved::DelayedMerge(layers, _))) => {
-          return self.is_hidden_below_entry(layers, path, index + 1);
-        },
-        | _ => return false,
-      }
-    }
-    false
+    let root = self.root;
+    path.first().and_then(|key| root.get(key)).is_some_and(|value| self.has_hidden_below_entry(value, path, 1))
   }
 }
 

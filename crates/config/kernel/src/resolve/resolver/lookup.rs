@@ -159,7 +159,7 @@ impl Resolver<'_> {
     for (index, layer) in layers.iter().enumerate() {
       match entry_probe(layer, rest) {
         | EntryProbe::Defined => return true,
-        | EntryProbe::Hidden => return false,
+        | EntryProbe::HiddenByNonObject | EntryProbe::HiddenByObject => return false,
         | EntryProbe::Absent => {},
         | EntryProbe::UnresolvedPrefix => match self.probe_layer(layers, index, path, depth, links) {
           | Ok(ExtractOutcome::Found(..)) => return true,
@@ -173,15 +173,38 @@ impl Resolver<'_> {
     false
   }
 
+  /// Whether the first merge stack that `path` leads through in `value`, which stands at the first `depth` segments of it,
+  /// has the entry above a value that is no object.
+  pub(super) fn has_hidden_below_entry(&mut self, value: &ConfigValue, path: &[String], depth: usize) -> bool {
+    let mut value = value;
+    for (index, key) in path.iter().enumerate().skip(depth) {
+      match value {
+        | ConfigValue::Object(object) => match object.get(key) {
+          | Some(child) => value = child,
+          | None => return false,
+        },
+        | ConfigValue::Unresolved(Unresolved::DelayedMerge(layers, _)) => {
+          return self.is_hidden_below_entry(layers, path, index);
+        },
+        | _ => return false,
+      }
+    }
+    false
+  }
+
   /// Whether `layers`, which stand at the first `depth` segments of `path`, have an entry at `path` above a value that
   /// is no object there.
-  pub(super) fn is_hidden_below_entry(&mut self, layers: &[ConfigValue], path: &[String], depth: usize) -> bool {
+  fn is_hidden_below_entry(&mut self, layers: &[ConfigValue], path: &[String], depth: usize) -> bool {
     let mut has_entry = false;
     for (index, layer) in layers.iter().enumerate() {
+      if self.has_hidden_below_entry(layer, path, depth) {
+        return true;
+      }
       match entry_probe(layer, &path[depth..]) {
         | EntryProbe::Defined => has_entry = true,
         | EntryProbe::Absent => {},
-        | EntryProbe::Hidden => return has_entry && !matches!(layer, ConfigValue::Object(_)),
+        | EntryProbe::HiddenByNonObject => return has_entry,
+        | EntryProbe::HiddenByObject => return false,
         | EntryProbe::UnresolvedPrefix => {
           match self.probe_layer(layers, index, path, depth, &mut LookupLinks::new(self.active_layers.len())) {
             | Ok(ExtractOutcome::Found(..)) => has_entry = true,
@@ -885,7 +908,8 @@ fn marks_stack(outcome: &ExtractOutcome) -> bool {
 enum EntryProbe {
   Defined,
   Absent,
-  Hidden,
+  HiddenByNonObject,
+  HiddenByObject,
   UnresolvedPrefix,
 }
 
@@ -896,11 +920,12 @@ fn entry_probe(layer: &ConfigValue, rest: &[String]) -> EntryProbe {
       | ConfigValue::Object(object) => match object.get(key) {
         | Some(child) => value = child,
         | None => {
-          return if object.value_kind() == ValueKind::ClosedObject { EntryProbe::Hidden } else { EntryProbe::Absent };
+          let is_closed = object.value_kind() == ValueKind::ClosedObject;
+          return if is_closed { EntryProbe::HiddenByObject } else { EntryProbe::Absent };
         },
       },
       | ConfigValue::Unresolved(_) => return EntryProbe::UnresolvedPrefix,
-      | _ => return EntryProbe::Hidden,
+      | _ => return EntryProbe::HiddenByNonObject,
     }
   }
   EntryProbe::Defined

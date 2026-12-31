@@ -248,6 +248,21 @@ fn an_unresolved_object_keeps_the_value_that_it_hides_in_a_fallback() {
   assert_eq!(config.get_int("p.z"), Ok(2));
 }
 
+/// A list with a reference that has no value fails the resolve below an object that still has references to resolve. An
+/// object without references takes the place of the list before the resolve starts.
+#[test]
+fn an_unresolved_object_keeps_the_list_that_it_hides() {
+  let rows = [
+    ("p = [${missing}], p.c = ${?u}", "unresolved"),
+    ("p = [${p}], p.c = ${?u}", "unresolved"),
+    ("p = [${missing}], p.c = ${p.d}, p.d = 2", "unresolved"),
+    ("p = [${missing}], p = {c = 1}", r#"{"p":{"c":1}}"#),
+  ];
+  assert_outcomes(without_env, &rows);
+  assert_outcomes(with_empty_env, &rows);
+  assert_outcomes(with_env, &rows);
+}
+
 /// `p = ${p.z}` reads the entry below its own layer, and `${?p}` in that entry leads back to the object there. An entry
 /// with one definition has nothing else to read, so the cycle is closed and the required reference has no value (#10).
 #[test]
@@ -329,6 +344,11 @@ fn reentering_a_multi_layer_field_resolves_its_enclosing_object() {
     ("p = 1, p { c.y = ${?u}, c.y = ${p.c} }", "unresolved"),
     ("p = 1, p = ${?q}, q = {z = 1}, p { c.y = ${?u}, c.y = ${p.c} }", "unresolved"),
     ("p = ${?h}, h = 1, p { c.y = ${?u}, c.y = ${p.c} }", "unresolved"),
+    // The hidden value stands in an object below the entry.
+    ("p = ${?u}, p = {c = 1}, p { c.m.y = ${?u}, c.m.y = ${p.c.m} }", "unresolved"),
+    ("p = {c = 1}, p = ${?u}, p { c.m.y = ${?u}, c.m.y = ${p.c.m} }", "unresolved"),
+    ("p = {c = 1}, p = ${?u}, p.c = ${?u}, p { c.m.y = ${?u}, c.m.y = ${p.c.m} }", "unresolved"),
+    ("p = ${?u}, p { c = 1, c = ${?u}, c.m.y = ${?u}, c.m.y = ${p.c.m} }", "unresolved"),
     // Without a hidden value, or with a resolved object in between, the reference reads the end of the stack.
     ("a = ${c.m}, c.m.y = ${?u}, c.m.y = ${c.m}", r#"{"a":{"y":{}},"c":{"m":{"y":{}}}}"#),
     ("a = ${c.m}, c = 1, c = {}, c.m.y = ${?u}, c.m.y = ${c.m}", r#"{"a":{"y":{}},"c":{"m":{"y":{}}}}"#),
