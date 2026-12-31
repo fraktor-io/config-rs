@@ -90,3 +90,21 @@ To check proofs locally on Linux, install [elan](https://github.com/leanprover/e
 - Do not add AI signatures or `Co-Authored-By` trailers.
 
 Maintainers release new versions as [Releasing](docs/guides/releasing.md) describes.
+
+### Merge a pull request
+
+Branch rules protect `main`, and every change reaches it through a pull request and the merge queue. A pull request can enter the queue when all review threads are resolved and these nine required checks pass:
+
+- `Format, Clippy, and docs`
+- `Tests and cached Quint replays`
+- `no_std builds`
+- `Repository rules and xtask tests`
+- `Packages and fuzz targets`
+- `Quint Verify gate`
+- `Lean proofs`
+- `RustSec advisories`
+- `Dependency licenses`
+
+When the pull request is ready, a maintainer runs `gh pr merge <number> --auto --squash`. GitHub adds the pull request to the queue as soon as it meets these requirements.
+
+The queue runs the same nine checks again on the pull request combined with the current `main` and the entries ahead of it. It merges with the method `SQUASH` and the grouping strategy `ALLGREEN`: each pull request becomes one commit, and every entry of a group must pass. If a check fails, the queue removes the pull request. Fix the cause, then queue it again.
