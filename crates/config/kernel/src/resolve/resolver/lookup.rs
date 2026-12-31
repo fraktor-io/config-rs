@@ -10,11 +10,17 @@ use fraktor_config_domain::{
   merge::ValueKind,
   resolve::{
     cycle::{BackReference, CopiedEntry, CopiedReading, WholeReading},
-    AroundLayer, CopyForm, CycleCut, CycleVerdict, LookupStep, PathWalk, ResolveVerdict, StackExhaustion,
+    AroundLayer, CopyForm, CycleCut, CycleVerdict, LookupPlace, LookupStep, PathWalk, ResolveVerdict, StackExhaustion,
   },
 };
 
-use super::{omissions::written_entry, unresolved_error, whole_value::WholeValue, Reference, Resolver, Visit};
+use super::{
+  links::{Link, Links, Question},
+  omissions::written_entry,
+  unresolved_error,
+  whole_value::WholeValue,
+  Reference, Resolver, Visit,
+};
 use crate::{
   config_error::ConfigError,
   resolve::{
@@ -24,13 +30,8 @@ use crate::{
   value::{ConcatPart, ConfigPath, ConfigValue, Unresolved},
 };
 
-/// A substitution that a lookup follows, together with what is left of the path behind it. Another child of the same
-/// target is another link and closes no cycle.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Link {
-  visit: Visit,
-  rest: Vec<String>,
-}
+/// The links of one lookup. A reference that goes on from the root has no answer at the place of its `include`.
+pub(super) type LookupLinks = Links<Option<ExtractOutcome>>;
 
 /// What a reference finds.
 pub(super) enum Lookup {
@@ -48,31 +49,33 @@ pub(super) enum Lookup {
   /// around it.
   LeadsBack {
     place: usize,
-    entry: Option<LowerLayers>,
+    entry: Option<OtherLayers>,
   },
 }
 
 /// Whether another layer in the merge stack (above or below the layer that leads back) defines the entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum LowerLayers {
+pub(super) enum OtherLayers {
   HaveNothing,
   HaveValue,
 }
 
 /// An [`ExtractOutcome::Found`] that a lookup holds back.
 #[derive(Debug, Clone)]
-struct HeldValue {
+pub(super) struct HeldValue {
   value: Box<ConfigValue>,
   exhausted: Vec<StackExhaustion>,
-  lower: LowerLayers,
+  others: OtherLayers,
 }
 
 #[derive(Debug, Clone)]
-enum ExtractOutcome {
+pub(super) enum ExtractOutcome {
   /// A value, and the merge stacks around it that have nothing left to add to it.
   Found(ConfigValue, Vec<StackExhaustion>),
   MissingInObject,
   HiddenByNonObject,
+  /// An object that has replaced a value lacks the entry, and hides what stands below it.
+  HiddenByObject,
   /// A required substitution on the way has no value, and unresolved substitutions are allowed.
   Unresolvable,
   /// The path leads through a concatenation that is being resolved, and nothing below it has a value.
@@ -101,7 +104,8 @@ impl Resolver<'_> {
   fn probe_layers(&mut self, layers: &[ConfigValue], path: &[String], depth: usize) -> Option<ExtractOutcome> {
     let (has_failed, required_cycle) = (self.has_failed, self.required_cycle.take());
     let cuts = (self.cycle_cut, self.walk_cut, self.cut_links);
-    let outcome = self.in_walk(|resolver| resolver.extract_from_layers(layers, path, depth, &mut Vec::new()));
+    let links = &mut LookupLinks::new(self.active_layers.len());
+    let outcome = self.in_walk(|resolver| resolver.extract_from_layers(layers, path, depth, links));
     self.has_failed = has_failed;
     self.required_cycle = required_cycle;
     (self.cycle_cut, self.walk_cut, self.cut_links) = cuts;
@@ -115,10 +119,10 @@ impl Resolver<'_> {
 
   /// Whether one of `layers` defines the entry at `path`. They stand at its first `depth` segments.
   pub(super) fn is_defined_in_layers(&mut self, layers: &[ConfigValue], path: &[String], depth: usize) -> bool {
-    matches!(self.probe_layers(layers, path, depth), Some(ExtractOutcome::Found(..)))
+    matches!(self.probe_layers(layers, path, depth), Some(ExtractOutcome::Found(value, _)) if !value.may_be_omitted())
   }
 
-  /// Probes a single `layers[index]` at `path` (whose first `depth` segments match the stack) while preserving
+  /// Asks a single `layers[index]` for `path` (whose first `depth` segments match the stack) while preserving
   /// failure and cycle-cut state.
   fn probe_layer(
     &mut self,
@@ -126,15 +130,16 @@ impl Resolver<'_> {
     index: usize,
     path: &[String],
     depth: usize,
-    seen_links: &mut Vec<Link>,
+    links: &mut LookupLinks,
   ) -> Result<ExtractOutcome, ConfigError> {
     let (has_failed, required_cycle) = (self.has_failed, self.required_cycle.take());
     let cuts = (self.cycle_cut, self.walk_cut, self.cut_links);
+    let asks_for_entry = replace(&mut self.asks_for_entry, true);
     let outcome = self.in_walk(|resolver| {
-      resolver.in_layer(&path[..depth], layers, index, |resolver| {
-        resolver.extract_path(&layers[index], path, depth, seen_links)
-      })
+      resolver
+        .in_layer(&path[..depth], layers, index, |resolver| resolver.extract_path(&layers[index], path, depth, links))
     });
+    self.asks_for_entry = asks_for_entry;
     self.has_failed = has_failed;
     self.required_cycle = required_cycle;
     (self.cycle_cut, self.walk_cut, self.cut_links) = cuts;
@@ -148,7 +153,7 @@ impl Resolver<'_> {
     layers: &[ConfigValue],
     path: &[String],
     depth: usize,
-    seen_links: &mut Vec<Link>,
+    links: &mut LookupLinks,
   ) -> bool {
     let rest = &path[depth..];
     for (index, layer) in layers.iter().enumerate() {
@@ -156,12 +161,34 @@ impl Resolver<'_> {
         | EntryProbe::Defined => return true,
         | EntryProbe::Hidden => return false,
         | EntryProbe::Absent => {},
-        | EntryProbe::UnresolvedPrefix => match self.probe_layer(layers, index, path, depth, seen_links) {
+        | EntryProbe::UnresolvedPrefix => match self.probe_layer(layers, index, path, depth, links) {
           | Ok(ExtractOutcome::Found(..)) => return true,
-          | Ok(ExtractOutcome::LeadsBack(_, Some(held))) if held.lower == LowerLayers::HaveValue => return true,
-          | Ok(ExtractOutcome::HiddenByNonObject) => return false,
+          | Ok(ExtractOutcome::LeadsBack(_, Some(held))) if held.others == OtherLayers::HaveValue => return true,
+          | Ok(ExtractOutcome::HiddenByNonObject | ExtractOutcome::HiddenByObject) => return false,
           | Err(ConfigError::ExpansionExceeded { .. }) => return false,
           | Ok(_) | Err(_) => {},
+        },
+      }
+    }
+    false
+  }
+
+  /// Whether `layers`, which stand at the first `depth` segments of `path`, have an entry at `path` above a value that
+  /// is no object there.
+  pub(super) fn is_hidden_below_entry(&mut self, layers: &[ConfigValue], path: &[String], depth: usize) -> bool {
+    let mut has_entry = false;
+    for (index, layer) in layers.iter().enumerate() {
+      match entry_probe(layer, &path[depth..]) {
+        | EntryProbe::Defined => has_entry = true,
+        | EntryProbe::Absent => {},
+        | EntryProbe::Hidden => return has_entry && !matches!(layer, ConfigValue::Object(_)),
+        | EntryProbe::UnresolvedPrefix => {
+          match self.probe_layer(layers, index, path, depth, &mut LookupLinks::new(self.active_layers.len())) {
+            | Ok(ExtractOutcome::Found(..)) => has_entry = true,
+            | Ok(ExtractOutcome::HiddenByNonObject) => return has_entry,
+            | Ok(ExtractOutcome::HiddenByObject) => return false,
+            | Ok(_) | Err(_) => {},
+          }
         },
       }
     }
@@ -173,7 +200,7 @@ impl Resolver<'_> {
   pub(super) fn layers_below(
     &mut self,
     place: usize,
-    seen_links: &mut Vec<Link>,
+    links: &mut LookupLinks,
   ) -> Result<Vec<ConfigValue>, ConfigError> {
     let field = self.active_layers[place].field.clone();
     let mut layers = self.active_layers[place].below.clone();
@@ -186,7 +213,7 @@ impl Resolver<'_> {
         | AroundLayer::Adds => {},
       }
       let (depth, below) = (around.field.len(), around.below.clone());
-      let outcome = self.in_walk(|resolver| resolver.extract_from_layers(&below, &field, depth, seen_links))?;
+      let outcome = self.in_walk(|resolver| resolver.extract_from_layers(&below, &field, depth, links))?;
       if let ExtractOutcome::Found(value, _) = outcome {
         layers.push(value);
       }
@@ -196,18 +223,18 @@ impl Resolver<'_> {
 
   /// Looks `reference` up in the tree at its current place, and after the last place in the environment. Every value at
   /// its path ends the lookup, `null` as well (`HOCON.md:614-622,1008-1049,1534-1554`).
-  pub(super) fn lookup(&mut self, reference: Reference<'_>, seen_links: &mut Vec<Link>) -> Result<Lookup, ConfigError> {
+  pub(super) fn lookup(&mut self, reference: Reference<'_>, links: &mut LookupLinks) -> Result<Lookup, ConfigError> {
     let path = reference.target();
     let back = self.visibility(path.segments(), self.chain.start()).looks_back_from();
     let cut_links = self.cut_links;
-    let tree_value = match self.lookup_raw(path, seen_links)? {
+    let tree_value = match self.lookup_raw(path, links)? {
       | ExtractOutcome::Found(ConfigValue::Object(object), _) => Some(ConfigValue::Object(object.after_lookup())),
       | ExtractOutcome::Found(value, _) => Some(value),
-      | ExtractOutcome::MissingInObject | ExtractOutcome::HiddenByNonObject => None,
+      | ExtractOutcome::MissingInObject | ExtractOutcome::HiddenByNonObject | ExtractOutcome::HiddenByObject => None,
       | ExtractOutcome::Unresolvable => return Ok(Lookup::Unresolvable),
       | ExtractOutcome::ClosesCycle => return Ok(Lookup::ClosesCycle),
       | ExtractOutcome::LeadsBack(place, below) => {
-        return Ok(Lookup::LeadsBack { place, entry: below.map(|held| held.lower) })
+        return Ok(Lookup::LeadsBack { place, entry: below.map(|held| held.others) })
       },
     };
     let evaluated = back.and_then(|place| self.visit_of_layer(place));
@@ -229,7 +256,7 @@ impl Resolver<'_> {
   }
 
   /// Looks up the raw value. Only a self-reference in this substitution chain reads below an active layer.
-  fn lookup_raw(&mut self, target: &ConfigPath, seen_links: &mut Vec<Link>) -> Result<ExtractOutcome, ConfigError> {
+  fn lookup_raw(&mut self, target: &ConfigPath, links: &mut LookupLinks) -> Result<ExtractOutcome, ConfigError> {
     let path = target.segments();
     let visibility = self.visibility(path, self.chain.start());
     if self.reads_removed_child(target) && visibility.reads_final_value() {
@@ -240,18 +267,18 @@ impl Resolver<'_> {
         self.walk_cut.cut(place);
       }
       let depth = self.active_layers[place].field.len();
-      let below = self.layers_below(place, seen_links)?;
+      let below = self.layers_below(place, links)?;
       if !below.is_empty() {
         self.reserve_layer()?;
       }
-      return self.in_walk(|resolver| resolver.extract_from_layers(&below, path, depth, seen_links));
+      return self.in_walk(|resolver| resolver.extract_from_layers(&below, path, depth, links));
     }
     let Some(entry) = path.first().and_then(|first| self.root.get(first)).cloned() else {
       return Ok(ExtractOutcome::MissingInObject);
     };
-    match self.in_walk(|resolver| resolver.extract_path(&entry, path, 1, seen_links))? {
+    match self.in_walk(|resolver| resolver.extract_path(&entry, path, 1, links))? {
       | ExtractOutcome::Found(ConfigValue::Unresolved(Unresolved::Copied { field, value, reading }), exhausted) => {
-        self.enter_copy_again(field, value, reading, exhausted, seen_links)
+        self.enter_copy_again(field, value, reading, exhausted, links)
       },
       | outcome => Ok(outcome),
     }
@@ -264,8 +291,10 @@ impl Resolver<'_> {
     value: Box<ConfigValue>,
     reading: CopiedReading,
     exhausted: Vec<StackExhaustion>,
-    seen_links: &mut Vec<Link>,
+    links: &mut LookupLinks,
   ) -> Result<ExtractOutcome, ConfigError> {
+    let visit = Visit { path: field.clone(), layers_left: None };
+    links.read(Link { visit, rest: Vec::new() }, &self.active_layers);
     let place = self.visibility(field.segments(), self.chain.start()).looks_back_from();
     let Some(place) = place.filter(|&place| self.active_layers[place].field == field.segments()) else {
       return Ok(ExtractOutcome::Found(
@@ -273,7 +302,7 @@ impl Resolver<'_> {
         exhausted,
       ));
     };
-    let below = self.layers_below(place, seen_links)?;
+    let below = self.layers_below(place, links)?;
     if below.is_empty() {
       return Ok(ExtractOutcome::MissingInObject);
     }
@@ -368,17 +397,13 @@ impl Resolver<'_> {
     })
   }
 
+  /// Whether the document has nothing but a reference at `field`.
   fn is_reference(&self, field: &[String]) -> bool {
-    let mut object = self.root;
-    for (index, key) in field.iter().enumerate() {
-      match object.get(key) {
-        | Some(ConfigValue::Object(child)) => object = child,
-        | Some(ConfigValue::Unresolved(Unresolved::DelayedMerge(..))) => return false,
-        | Some(ConfigValue::Unresolved(_)) => return index + 1 == field.len(),
-        | _ => return false,
-      }
+    let mut layers: Vec<&ConfigValue> = field.first().and_then(|key| self.root.get(key)).into_iter().collect();
+    for key in &field[1..] {
+      layers = layers.into_iter().flat_map(ConfigValue::merge_layers).filter_map(|layer| layer.entry(key)).collect();
     }
-    false
+    matches!(layers[..], [ConfigValue::Unresolved(unresolved)] if !matches!(unresolved, Unresolved::DelayedMerge(..)))
   }
 
   /// Follows `path` in `value`, which stands at the first `depth` segments of it.
@@ -387,7 +412,7 @@ impl Resolver<'_> {
     value: &ConfigValue,
     path: &[String],
     depth: usize,
-    seen_links: &mut Vec<Link>,
+    links: &mut LookupLinks,
   ) -> Result<ExtractOutcome, ConfigError> {
     self.consume_budget(0, 1)?;
     let Some(key) = path.get(depth) else {
@@ -395,24 +420,24 @@ impl Resolver<'_> {
     };
     match value {
       | ConfigValue::Object(obj) => match obj.get(key) {
-        | Some(child) => self.in_child(|resolver| resolver.extract_path(child, path, depth + 1, seen_links)),
+        | Some(child) => self.in_child(|resolver| resolver.extract_path(child, path, depth + 1, links)),
         | None => {
           if obj.value_kind() == ValueKind::ClosedObject {
-            Ok(ExtractOutcome::HiddenByNonObject)
+            Ok(ExtractOutcome::HiddenByObject)
           } else {
             Ok(ExtractOutcome::MissingInObject)
           }
         },
       },
       | ConfigValue::Unresolved(Unresolved::DelayedMerge(layers, _)) => {
-        self.extract_from_layers(layers, path, depth, seen_links)
+        self.extract_from_layers(layers, path, depth, links)
       },
       | ConfigValue::Unresolved(Unresolved::Concatenation(parts, _)) => {
         if parts.iter().any(|p| !matches!(p.value(), ConfigValue::Object(_) | ConfigValue::Unresolved(_))) {
           return Ok(ExtractOutcome::HiddenByNonObject);
         }
         match self.whole_value(&path[..depth], value)? {
-          | WholeValue::Has(whole) => return self.extract_path(&whole, path, depth, seen_links),
+          | WholeValue::Has(whole) => return self.extract_path(&whole, path, depth, links),
           | WholeValue::HasNone => return Ok(ExtractOutcome::MissingInObject),
           | WholeValue::IsActive => return Ok(ExtractOutcome::ClosesCycle),
           | WholeValue::StaysOpen => {},
@@ -420,10 +445,10 @@ impl Resolver<'_> {
         self.merge_extracted(
           None,
           parts.iter().rev().map(ConcatPart::value),
-          seen_links,
+          links,
           |_| Vec::new(),
           |_, _, _| false,
-          |resolver, _, part, seen_links| resolver.extract_path(part, path, depth, seen_links),
+          |resolver, _, part, links| resolver.extract_path(part, path, depth, links),
         )
       },
       | ConfigValue::Unresolved(Unresolved::Substitution {
@@ -441,7 +466,7 @@ impl Resolver<'_> {
           list_suffix: *list_suffix,
           origin,
         };
-        match self.follow_substitution(reference, &path[depth..], seen_links)? {
+        match self.follow_substitution(reference, &path[depth..], links)? {
           | ExtractOutcome::ClosesCycle => {
             let field = ConfigPath::from_segments(path[..depth].to_vec())?;
             let end = BackReference::behind(*optional, self.is_active_value(&field));
@@ -456,7 +481,7 @@ impl Resolver<'_> {
       | ConfigValue::Unresolved(Unresolved::Copied { field, value, .. }) => {
         let path = [field.segments(), &path[depth..]].concat();
         let layers = value.merge_layers();
-        match self.in_walk(|resolver| resolver.extract_from_layers(layers, &path, field.len(), seen_links))? {
+        match self.in_walk(|resolver| resolver.extract_from_layers(layers, &path, field.len(), links))? {
           | ExtractOutcome::Found(value, exhausted) => {
             Ok(ExtractOutcome::Found(value.copied_from(&mut path.clone())?, exhausted))
           },
@@ -478,7 +503,7 @@ impl Resolver<'_> {
     layers: &[ConfigValue],
     path: &[String],
     depth: usize,
-    seen_links: &mut Vec<Link>,
+    links: &mut LookupLinks,
   ) -> Result<ExtractOutcome, ConfigError> {
     if depth == path.len() {
       return Ok(match layers {
@@ -492,18 +517,17 @@ impl Resolver<'_> {
       });
     }
     let lower_entries = |index: usize| written_entries(&layers[index + 1..], &path[depth..]).collect();
-    let has_lower_entry = |resolver: &mut Self, index: usize, seen_links: &mut Vec<Link>| {
-      resolver.has_entry_in_layers(&layers[index + 1..], path, depth, seen_links)
+    let has_lower_entry = |resolver: &mut Self, index: usize, links: &mut LookupLinks| {
+      resolver.has_entry_in_layers(&layers[index + 1..], path, depth, links)
     };
     self.merge_extracted(
       Some(self.active_layers.len()),
       layers.iter(),
-      seen_links,
+      links,
       lower_entries,
       has_lower_entry,
-      |resolver, index, layer, seen_links| {
-        resolver
-          .in_layer(&path[..depth], layers, index, |resolver| resolver.extract_path(layer, path, depth, seen_links))
+      |resolver, index, layer, links| {
+        resolver.in_layer(&path[..depth], layers, index, |resolver| resolver.extract_path(layer, path, depth, links))
       },
     )
   }
@@ -515,10 +539,10 @@ impl Resolver<'_> {
     &mut self,
     stack: Option<usize>,
     layers: impl Iterator<Item = &'v ConfigValue>,
-    seen_links: &mut Vec<Link>,
+    links: &mut LookupLinks,
     lower_entries: impl Fn(usize) -> Vec<&'v ConfigValue>,
-    has_lower_entry: impl Fn(&mut Self, usize, &mut Vec<Link>) -> bool,
-    mut extract: impl FnMut(&mut Self, usize, &ConfigValue, &mut Vec<Link>) -> Result<ExtractOutcome, ConfigError>,
+    has_lower_entry: impl Fn(&mut Self, usize, &mut LookupLinks) -> bool,
+    mut extract: impl FnMut(&mut Self, usize, &ConfigValue, &mut LookupLinks) -> Result<ExtractOutcome, ConfigError>,
   ) -> Result<ExtractOutcome, ConfigError> {
     let mut found: Option<ConfigValue> = None;
     let mut read_to_end = Vec::new();
@@ -528,7 +552,7 @@ impl Resolver<'_> {
       if !reading.reads(is_whole) {
         continue;
       }
-      let outcome = match extract(self, index, layer, seen_links)? {
+      let outcome = match extract(self, index, layer, links)? {
         | ExtractOutcome::LeadsBack(_, Some(held))
           if lower_entries(index).into_iter().any(is_concatenation)
             || found.as_ref().is_some_and(|top| top.value_kind() == ValueKind::Unresolved) =>
@@ -558,27 +582,29 @@ impl Resolver<'_> {
           found = Some(merged);
         },
         | ExtractOutcome::MissingInObject => {},
-        | ExtractOutcome::HiddenByNonObject => {
+        | hidden @ (ExtractOutcome::HiddenByNonObject | ExtractOutcome::HiddenByObject) => {
           return Ok(match found {
             | Some(ConfigValue::Object(top)) => {
               ExtractOutcome::Found(ConfigValue::Object(top.hidden_from_lookup()), read_to_end)
             },
             | Some(top) => ExtractOutcome::Found(top, read_to_end),
-            | None => ExtractOutcome::HiddenByNonObject,
+            | None => hidden,
           });
         },
         | ExtractOutcome::Unresolvable => return Ok(ExtractOutcome::Unresolvable),
-        | ExtractOutcome::LeadsBack(place, below) => {
-          let has_value = found.is_some() || has_lower_entry(self, index, seen_links);
-          let below = below.map(|held| HeldValue {
-            value: match found.as_ref() {
+        | ExtractOutcome::LeadsBack(place, None) => return Ok(ExtractOutcome::LeadsBack(place, None)),
+        | ExtractOutcome::LeadsBack(place, Some(held)) => {
+          let has_value =
+            held.others == OtherLayers::HaveValue || found.is_some() || has_lower_entry(self, index, links);
+          let held = HeldValue {
+            value: match found {
               | Some(top) => Box::new(top.with_fallback(&held.value)),
               | None => held.value,
             },
-            lower: if has_value { LowerLayers::HaveValue } else { held.lower },
+            others: if has_value { OtherLayers::HaveValue } else { OtherLayers::HaveNothing },
             ..held
-          });
-          return Ok(ExtractOutcome::LeadsBack(place, below));
+          };
+          return Ok(ExtractOutcome::LeadsBack(place, Some(held)));
         },
       }
     }
@@ -593,14 +619,14 @@ impl Resolver<'_> {
     &mut self,
     reference: Reference<'_>,
     rest: &[String],
-    seen_links: &mut Vec<Link>,
+    links: &mut LookupLinks,
   ) -> Result<ExtractOutcome, ConfigError> {
     let target = reference.target();
-    match self.extract_from_substitution(reference, rest, seen_links) {
+    match self.extract_from_substitution(reference, rest, links) {
       | Ok(Some(outcome)) => Ok(outcome),
       | Ok(None) => {
         let path = reference.path_from_root()?;
-        self.follow_substitution(Reference { from_root: Some(&path), ..reference }, rest, seen_links)
+        self.follow_substitution(Reference { from_root: Some(&path), ..reference }, rest, links)
       },
       | Err(ConfigError::Cycle { chain })
         if !self.has_failed && decide_cycle(reference.optional, target, &chain) == CycleVerdict::OmitLink =>
@@ -617,43 +643,57 @@ impl Resolver<'_> {
     &mut self,
     reference: Reference<'_>,
     rest: &[String],
-    seen_links: &mut Vec<Link>,
+    links: &mut LookupLinks,
   ) -> Result<Option<ExtractOutcome>, ConfigError> {
     let sub_path = reference.target();
     let visibility = self.visibility(sub_path.segments(), self.chain.start());
     let layers_left = self.layers_left(visibility.looks_back_from());
     let looks_back = layers_left.is_some();
     let link = Link { visit: Visit { path: sub_path.clone(), layers_left }, rest: rest.to_vec() };
-    if seen_links.contains(&link) {
+    if links.meets(&link) {
       if reference.optional {
         self.cut_links += 1;
         return Ok(Some(ExtractOutcome::MissingInObject));
       }
-      return Err(ConfigError::Cycle { chain: build_seen_cycle_chain(seen_links, &link) });
+      return Err(ConfigError::Cycle { chain: build_seen_cycle_chain(links.followed(), &link) });
     }
-    if seen_links.len() >= self.options.max_depth() {
-      return Err(ConfigError::ExpansionExceeded { limit: self.options.max_depth() as u64 });
-    }
-    seen_links.push(link);
-    let around = replace(&mut self.walk_cut, CycleCut::new());
-    let outcome = self.extract_below_substitution(reference, rest, seen_links);
-    let holds_everywhere = self.walk_cut.end_visit(self.active_layers.len());
-    self.walk_cut = around.join(self.walk_cut);
-    let _ = seen_links.pop();
-    let (place, value, exhausted, lower) = match outcome? {
+    let is_plain = !reference.list_suffix && reference.place() == LookupPlace::Root;
+    let question = Question { link: link.clone(), optional: reference.optional, is_probe: self.asks_for_entry };
+    let known = links.answer(&question, &self.active_layers).filter(|_| is_plain).cloned();
+    let (outcome, holds_everywhere) = match known {
+      | Some(outcome) => (outcome, true),
+      | None => {
+        if links.followed().len() >= self.options.max_depth() {
+          return Err(ConfigError::ExpansionExceeded { limit: self.options.max_depth() as u64 });
+        }
+        let entered = links.enter(link, &self.active_layers);
+        let around = replace(&mut self.walk_cut, CycleCut::new());
+        let outcome = self.extract_below_substitution(reference, rest, links);
+        let depth = self.active_layers.len();
+        let holds_everywhere = self.walk_cut.end_visit(depth);
+        self.walk_cut = around.join(self.walk_cut);
+        let is_same_everywhere = links.leave(entered, depth) && holds_everywhere;
+        let outcome = outcome?;
+        if is_plain && is_same_everywhere && !outcome.as_ref().is_some_and(marks_stack) {
+          links.know(question, outcome.clone());
+        }
+        (outcome, holds_everywhere)
+      },
+    };
+    let (place, value, exhausted, others) = match outcome {
       | Some(ExtractOutcome::Found(value, exhausted)) => {
         let entry = [sub_path.segments(), rest].concat();
         let leads_on = !rest.is_empty() && visibility.active_layer_inside().is_none() && !is_concatenation(&value);
         let place = self.visit_of_entry(&entry).filter(|_| leads_on);
-        (place, value, exhausted, LowerLayers::HaveNothing)
+        (place, value, exhausted, OtherLayers::HaveNothing)
       },
-      | Some(ExtractOutcome::LeadsBack(place, Some(held))) => (Some(place), *held.value, held.exhausted, held.lower),
+      | Some(ExtractOutcome::LeadsBack(place, Some(held))) => (Some(place), *held.value, held.exhausted, held.others),
       | outcome => return Ok(outcome),
     };
     let copy = self.hand_on(value, exhausted, reference, rest, looks_back, holds_everywhere)?;
     Ok(Some(match (place, copy) {
       | (Some(place), ExtractOutcome::Found(value, exhausted)) => {
-        ExtractOutcome::LeadsBack(place, Some(HeldValue { value: Box::new(value), exhausted, lower }))
+        ExtractOutcome::LeadsBack(place, Some(HeldValue { value: Box::new(value), exhausted, others }))
       },
       | (_, copy) => copy,
     }))
@@ -771,9 +811,9 @@ impl Resolver<'_> {
     &mut self,
     reference: Reference<'_>,
     rest: &[String],
-    seen_links: &mut Vec<Link>,
+    links: &mut LookupLinks,
   ) -> Result<Option<ExtractOutcome>, ConfigError> {
-    match self.lookup(reference, seen_links)? {
+    match self.lookup(reference, links)? {
       | Lookup::NotAtInclude => Ok(None),
       | Lookup::Unresolvable => Ok(Some(ExtractOutcome::Unresolvable)),
       | Lookup::ClosesCycle => Ok(Some(ExtractOutcome::ClosesCycle)),
@@ -795,7 +835,7 @@ impl Resolver<'_> {
           let is_hidden = self.is_known_as_non_object(sub_path);
           return Ok(Some(if is_hidden { ExtractOutcome::HiddenByNonObject } else { ExtractOutcome::MissingInObject }));
         }
-        let found = self.extract_path(&raw_sub, &path, sub_path.len(), seen_links)?;
+        let found = self.extract_path(&raw_sub, &path, sub_path.len(), links)?;
         let place = self.visibility(sub_path.segments(), self.chain.start()).looks_back_from();
         let own = place.filter(|&place| !rest.is_empty() && self.active_layers[place].field == sub_path.segments());
         Ok(Some(match (found, own) {
@@ -830,6 +870,16 @@ impl Resolver<'_> {
 /// What `layers` have at `path`, or on the way there.
 fn written_entries<'v>(layers: &'v [ConfigValue], path: &'v [String]) -> impl Iterator<Item = &'v ConfigValue> {
   layers.iter().filter_map(|layer| written_entry(layer, path))
+}
+
+/// Whether `outcome` names a merge stack by its place among the active layers.
+fn marks_stack(outcome: &ExtractOutcome) -> bool {
+  match outcome {
+    | ExtractOutcome::Found(_, exhausted) | ExtractOutcome::LeadsBack(_, Some(HeldValue { exhausted, .. })) => {
+      !exhausted.is_empty()
+    },
+    | _ => false,
+  }
 }
 
 enum EntryProbe {

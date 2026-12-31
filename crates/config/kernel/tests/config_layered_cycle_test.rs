@@ -225,8 +225,84 @@ fn unresolved_lower_layers_below_entry_lookback_match_across_env_modes() {
   );
 }
 
+/// `Config::with_fallback` keeps the hidden value as well as the parser does, and the entries stay readable before the
+/// resolve.
+#[test]
+fn an_unresolved_object_keeps_the_value_that_it_hides_in_a_fallback() {
+  let merge = |winner: &str, fallback: &str| {
+    Config::parse_str(winner).unwrap().with_fallback(&Config::parse_str(fallback).unwrap())
+  };
+  let rows = [
+    ("p.c.y = ${?u}, p.c.y = ${p.c}", "p = 1", "unresolved"),
+    ("a = ${c.m}, c.m.y = ${?u}, c.m.y = ${c.m}", "c = 1", "unresolved"),
+    ("p.c.y = ${?u}, p.c.y = ${p.c}", "p = {}", r#"{"p":{"c":{"y":{}}}}"#),
+    ("p.c = ${?u}, p.z = 2", "p = 1", r#"{"p":{"z":2}}"#),
+  ];
+  for (winner, fallback, expected) in rows {
+    let config = merge(winner, fallback);
+    assert_eq!(outcome(config.resolve_with(ResolveOptions::default())), expected, "{winner} over {fallback}");
+    assert_eq!(outcome(config.resolve_with_env(ResolveOptions::default(), &VARIABLES)), expected);
+  }
+  let config = merge("p.c = ${?u}, p.z = 2", "p = 1");
+  assert_eq!(config.has_path("p.z"), Ok(true));
+  assert_eq!(config.get_int("p.z"), Ok(2));
+}
+
+/// `p = ${p.z}` reads the entry below its own layer, and `${?p}` in that entry leads back to the object there. An entry
+/// with one definition has nothing else to read, so the cycle is closed and the required reference has no value (#10).
+#[test]
+fn an_entry_that_leads_back_to_the_object_below_its_reader_closes_the_cycle() {
+  let rows = [
+    ("p.z = ${?p}, p = ${p.z}", "unresolved"),
+    ("p.z = ${?p}, p.k = 1, p = ${p.z}", "unresolved"),
+    ("p.z = ${?q}, q = ${?p}, p = ${p.z}", "unresolved"),
+    ("p.z = ${?p}, p = ${?u}, p = ${p.z}", "unresolved"),
+    ("p = {}, p.z = ${?p}, p = ${p.z}", "unresolved"),
+    ("p.z = ${?p}, p = ${?p.z}", r#"{"p":{}}"#),
+    // A second definition answers, and an object that is written there is a value of its own.
+    ("p.z = ${?u}, p.z = ${?p}, p = ${p.z}", r#"{"p":{"z":{}}}"#),
+    ("p.z = {k = 1}, p.z = ${?p}, p = ${p.z}", r#"{"p":{"k":1,"z":{"k":1,"z":{"k":1}}}}"#),
+    ("p.z = {m = ${?p}}, p = ${p.z}", r#"{"p":{"z":{}}}"#),
+  ];
+  assert_outcomes(without_env, &rows);
+  assert_outcomes(with_empty_env, &rows);
+  assert_outcomes(with_env, &rows);
+}
+
+/// `b01 = ${?b02}, b01 = ${?b02}, ...` down to `${?p.q}`, where `p.x` and `p.q.x` close a cycle through all levels.
+fn repeated_layers(levels: usize) -> (String, String) {
+  let names: Vec<String> = (1..=levels).map(|level| format!("b{level:02}")).collect();
+  let targets = names.iter().skip(1).map(String::as_str).chain(["p.q"]);
+  let layers: String = names.iter().zip(targets).map(|(name, to)| format!("{name} = ${{?{to}}}, ").repeat(2)).collect();
+  let objects: String = names.iter().map(|name| format!(r#""{name}":{{}},"#)).collect();
+  (format!("{layers}p.x = ${{?b01.x}}, p.q.x = ${{?p.x}}"), format!(r#"{{{objects}"p":{{"q":{{}}}}}}"#))
+}
+
+/// Each level has two equal layers. Following both of them to the end would double the steps at each level, and take
+/// more than the default limit of 100,000 from 12 levels on (#10).
+#[test]
+fn repeated_optional_layers_do_not_double_the_steps_at_each_level() {
+  for levels in [2, 12, 15, 20] {
+    let (hocon, expected) = repeated_layers(levels);
+    for resolve in [without_env, with_empty_env, with_env] {
+      assert_eq!(resolve(&hocon), expected, "{levels} levels");
+    }
+  }
+}
+
+#[test]
+fn the_steps_of_repeated_optional_layers_stay_far_below_the_limit() {
+  for (levels, max_steps) in [(5, 500), (10, 1000), (20, 3000)] {
+    let (hocon, expected) = repeated_layers(levels);
+    let options = ResolveOptions::default().with_max_steps(max_steps);
+    let resolved = Config::parse_str(&hocon).and_then(|config| config.resolve_with_env(options, &VARIABLES));
+    assert_eq!(outcome(resolved), expected, "{levels} levels in {max_steps} steps");
+  }
+}
+
 /// Re-entering a field with a multi-layer merge stack while resolving its enclosing object yields omission rather than
-/// closing a cycle, unless the layer is a single-layer stack, reached by lookback, or inside a closed object (#10).
+/// closing a cycle, unless the layer is a single-layer stack, reached by lookback, or stands above a value that an
+/// object around it hides (#10).
 #[test]
 fn reentering_a_multi_layer_field_resolves_its_enclosing_object() {
   let rows = [
@@ -243,6 +319,22 @@ fn reentering_a_multi_layer_field_resolves_its_enclosing_object() {
     ("p = ${?u}, p { c = 1, c.y = ${?u}, c.y = ${p.c} }", "unresolved"),
     ("p = ${?u}, p { c = 1, c.y = ${?u}, c.y = ${?p.c} }", r#"{"p":{"c":{}}}"#),
     ("a = ${?u}, a { p = ${?u}, p { c = 1, c.y = ${?u}, c.y = ${a.p.c} } }", "unresolved"),
+    // The object that is merged on top keeps hiding the value below it, one level up or behind another layer.
+    ("a = ${c.m}, c = 1, c.m.y = ${?u}, c.m.y = ${c.m}", "unresolved"),
+    ("c = 1, c.m.y = ${?u}, c.m.y = ${c.m}, a = ${c.m}", "unresolved"),
+    ("c = 1, c.m.y = ${?u}, c.m.y = ${c.m}", "unresolved"),
+    ("c = 1, c.m.y = ${?u}, c.m.y = ${?c.m}", r#"{"c":{"m":{}}}"#),
+    ("p = 1, p = ${?u}, p { c.y = ${?u}, c.y = ${p.c} }", "unresolved"),
+    ("p = 1, p = ${?u}, p { c.y = ${?u}, c.y = ${?p.c} }", r#"{"p":{"c":{}}}"#),
+    ("p = 1, p { c.y = ${?u}, c.y = ${p.c} }", "unresolved"),
+    ("p = 1, p = ${?q}, q = {z = 1}, p { c.y = ${?u}, c.y = ${p.c} }", "unresolved"),
+    ("p = ${?h}, h = 1, p { c.y = ${?u}, c.y = ${p.c} }", "unresolved"),
+    // Without a hidden value, or with a resolved object in between, the reference reads the end of the stack.
+    ("a = ${c.m}, c.m.y = ${?u}, c.m.y = ${c.m}", r#"{"a":{"y":{}},"c":{"m":{"y":{}}}}"#),
+    ("a = ${c.m}, c = 1, c = {}, c.m.y = ${?u}, c.m.y = ${c.m}", r#"{"a":{"y":{}},"c":{"m":{"y":{}}}}"#),
+    ("p = ${?u}, p { c.y = ${?u}, c.y = ${p.c} }", r#"{"p":{"c":{"y":{}}}}"#),
+    ("p = 1, p = {}, p { c.y = ${?u}, c.y = ${p.c} }", r#"{"p":{"c":{"y":{}}}}"#),
+    ("p = 1, p = {}, p = ${?u}, p { c.y = ${?u}, c.y = ${p.c} }", r#"{"p":{"c":{"y":{}}}}"#),
     ("p = ${?u}, p { c = 1, c.y = 2, c.y = ${p.c} }", r#"{"p":{"c":{"y":{"y":2}}}}"#),
     (
       "p = { c = 1, c.z = 2 }, p = ${?q}, q = { c = { y = ${?u}, y = ${p.c} } }",

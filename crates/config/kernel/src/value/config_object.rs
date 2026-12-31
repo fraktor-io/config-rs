@@ -252,8 +252,8 @@ fn merge_objects_iter(winner: &ConfigObject, fallback: &ConfigObject) -> ConfigO
           }
         },
         | MergeDecision::CloseWinner => {
-          if let Some(val) = w_val {
-            let _ = frame.out.insert(key.to_string(), val.with_ignores_fallbacks());
+          if let (Some(w), Some(f)) = (w_val, f_val) {
+            let _ = frame.out.insert(key.to_string(), w.with_fallback(f));
           }
         },
         | MergeDecision::TakeFallback => {
