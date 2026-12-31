@@ -39,6 +39,8 @@ pub(super) struct Question {
   pub(super) optional: bool,
   /// A probe leaves no marks, so the lookup itself does not know what only a probe has asked.
   pub(super) is_probe: bool,
+  /// How often a resolved object had exposed omissions when the link was asked for. A variable may answer after that.
+  pub(super) exposures: u64,
 }
 
 /// The links of one lookup, and what they gave as an `Answer`.

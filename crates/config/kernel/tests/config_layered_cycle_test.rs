@@ -8,7 +8,9 @@
 
 mod support;
 
-use fraktor_config_kernel::{include::IncludeOptions, resolve::ResolveOptions, Config, ConfigError};
+use fraktor_config_kernel::{
+  include::IncludeOptions, resolve::ResolveOptions, value::ConfigValue, Config, ConfigError,
+};
 use fraktor_config_port::{ConfigSource, IncludeError, IncludeOutcome, IncludeRequest, IncludeResolver, SourceSyntax};
 
 use support::{assert_outcomes, NamedAfterPaths};
@@ -237,6 +239,7 @@ fn an_unresolved_object_keeps_the_value_that_it_hides_in_a_fallback() {
     ("a = ${c.m}, c.m.y = ${?u}, c.m.y = ${c.m}", "c = 1", "unresolved"),
     ("p.c.y = ${?u}, p.c.y = ${p.c}", "p = {}", r#"{"p":{"c":{"y":{}}}}"#),
     ("p.c = ${?u}, p.z = 2", "p = 1", r#"{"p":{"z":2}}"#),
+    ("c.y = ${?u}, c.y = ${c}", "c = 1", r#"{"c":{"y":{}}}"#),
   ];
   for (winner, fallback, expected) in rows {
     let config = merge(winner, fallback);
@@ -246,6 +249,70 @@ fn an_unresolved_object_keeps_the_value_that_it_hides_in_a_fallback() {
   let config = merge("p.c = ${?u}, p.z = 2", "p = 1");
   assert_eq!(config.has_path("p.z"), Ok(true));
   assert_eq!(config.get_int("p.z"), Ok(2));
+}
+
+/// An object that stands above a value of another kind ignores later fallbacks, also when it is read before the resolve.
+#[test]
+fn an_unresolved_object_above_a_hidden_value_ignores_fallbacks_once_it_is_read() {
+  let fallback = Config::parse_str("k = 9").unwrap();
+  let read = |hocon: &str| {
+    let config = Config::parse_str(hocon).unwrap();
+    assert_eq!(config.has_path("p"), Ok(true));
+    let sub_config = config.get_config("p").unwrap();
+    assert_eq!(config.get_value("p"), config.get_object("p").map(ConfigValue::Object));
+    outcome(sub_config.with_fallback(&fallback).resolve_with(ResolveOptions::default()))
+  };
+  assert_eq!(read("p = 1, p.c = ${?u}, p.z = 2"), r#"{"z":2}"#);
+  assert_eq!(read("p = 1, p { c = ${?u}, z = 2 }"), r#"{"z":2}"#);
+  assert_eq!(read("p.c = ${?u}, p.z = 2"), r#"{"k":9,"z":2}"#);
+  // A reference that may add entries leaves the object incomplete.
+  let config = Config::parse_str("p = ${?h}, p.c = ${?u}, p.z = 2").unwrap();
+  assert_eq!(config.get_config("p"), Err(ConfigError::NotResolved { path: "p".to_owned() }));
+}
+
+/// The layers of `y` stand in one object here, so the reference reads the end of the stack of `y`. The value that this
+/// object hides stands in the field that the reference names, and not around it.
+#[test]
+fn a_value_hidden_by_the_whole_object_leaves_the_cycle_open() {
+  let rows = [
+    ("c = 1, c { y = ${?u}, y = ${c} }", r#"{"c":{"y":{}}}"#),
+    ("c = 1, c = { y = ${?u}, y = ${c} }", r#"{"c":{"y":{}}}"#),
+    ("c = 1, c { y = ${?u}, y = ${?c} }", r#"{"c":{"y":{}}}"#),
+    ("c = ${?h}, h = 1, c { y = ${?u}, y = ${c} }", r#"{"c":{"y":{}},"h":1}"#),
+    ("p = ${?u}, p { c = 1, c { y = ${?u}, y = ${p.c} } }", r#"{"p":{"c":{"y":{}}}}"#),
+    ("p = { c = 1 }, p = ${?u}, p { c.y = ${?u}, c.y = ${p.c} }", r#"{"p":{"c":{"y":{}}}}"#),
+    // Written as two layers of `c`, the same entries close the cycle.
+    ("c = 1, c.y = ${?u}, c.y = ${c}", "unresolved"),
+    ("p = ${?u}, p { c = 1, c.y = ${?u}, c.y = ${p.c} }", "unresolved"),
+  ];
+  assert_outcomes(without_env, &rows);
+  assert_outcomes(with_empty_env, &rows);
+  assert_outcomes(with_env, &rows);
+}
+
+/// A closed object, or a value of another kind, ends the stack of the entry. A hidden value below it does not count.
+#[test]
+fn a_layer_that_ends_the_stack_of_an_entry_covers_the_hidden_value_below_it() {
+  let rows = [
+    (
+      "p = { c = 1 }, p = ${?u}, p { c.m = 1, c.m = {}, c.m.y = ${?u}, c.m.y = ${p.c.m} }",
+      r#"{"p":{"c":{"m":{"y":{}}}}}"#,
+    ),
+    ("p = ${?u}, p = {c = 1}, p.c.m = 1, p { c.m.y = ${?u}, c.m.y = ${p.c.m} }", r#"{"p":{"c":{"m":{"y":{}}}}}"#),
+    ("p = 1, p = ${?h}, p { c.y = ${?u}, c.y = ${p.c} }, h = {c = 1}", r#"{"h":{"c":1},"p":{"c":{"y":{}}}}"#),
+  ];
+  assert_outcomes(without_env, &rows);
+  assert_outcomes(with_empty_env, &rows);
+  assert_outcomes(with_env, &rows);
+}
+
+/// The concatenation resolves `g`, after which the variable `g.c` can answer. `d.x` was read before that.
+#[test]
+fn a_variable_that_shows_during_a_lookup_leaves_the_value_that_was_read() {
+  let hocon = "g.c = ${?unset}, b = ${?g.c}, d = { x = 99 }, d = ${?b}, d = { k = ${?g} } { m = 1 }, d = ${?b}, \
+               a = ${?d.x}, a = ${?unset}";
+  assert_eq!(with_env(hocon), r#"{"a":99,"d":{"k":{},"m":1},"g":{}}"#);
+  assert_eq!(without_env(hocon), r#"{"a":99,"d":{"k":{},"m":1,"x":99},"g":{}}"#);
 }
 
 /// A list with a reference that has no value fails the resolve below an object that still has references to resolve. An

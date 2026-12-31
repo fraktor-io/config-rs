@@ -158,7 +158,7 @@ impl Resolver<'_> {
     let rest = &path[depth..];
     for (index, layer) in layers.iter().enumerate() {
       match entry_probe(layer, rest) {
-        | EntryProbe::Defined => return true,
+        | EntryProbe::Defined | EntryProbe::DefinedLast => return true,
         | EntryProbe::HiddenByNonObject | EntryProbe::HiddenByObject => return false,
         | EntryProbe::Absent => {},
         | EntryProbe::UnresolvedPrefix => match self.probe_layer(layers, index, path, depth, links) {
@@ -204,9 +204,10 @@ impl Resolver<'_> {
         | EntryProbe::Defined => has_entry = true,
         | EntryProbe::Absent => {},
         | EntryProbe::HiddenByNonObject => return has_entry,
-        | EntryProbe::HiddenByObject => return false,
+        | EntryProbe::DefinedLast | EntryProbe::HiddenByObject => return false,
         | EntryProbe::UnresolvedPrefix => {
           match self.probe_layer(layers, index, path, depth, &mut LookupLinks::new(self.active_layers.len())) {
+            | Ok(ExtractOutcome::Found(value, _)) if hides_lower_layers(&value) => return false,
             | Ok(ExtractOutcome::Found(..)) => has_entry = true,
             | Ok(ExtractOutcome::HiddenByNonObject) => return has_entry,
             | Ok(ExtractOutcome::HiddenByObject) => return false,
@@ -681,7 +682,12 @@ impl Resolver<'_> {
       return Err(ConfigError::Cycle { chain: build_seen_cycle_chain(links.followed(), &link) });
     }
     let is_plain = !reference.list_suffix && reference.place() == LookupPlace::Root;
-    let question = Question { link: link.clone(), optional: reference.optional, is_probe: self.asks_for_entry };
+    let question = Question {
+      link: link.clone(),
+      optional: reference.optional,
+      is_probe: self.asks_for_entry,
+      exposures: self.exposures,
+    };
     let known = links.answer(&question, &self.active_layers).filter(|_| is_plain).cloned();
     let (outcome, holds_everywhere) = match known {
       | Some(outcome) => (outcome, true),
@@ -907,6 +913,8 @@ fn marks_stack(outcome: &ExtractOutcome) -> bool {
 
 enum EntryProbe {
   Defined,
+  /// The layer has the entry, and hides what the layers below it have there.
+  DefinedLast,
   Absent,
   HiddenByNonObject,
   HiddenByObject,
@@ -915,20 +923,28 @@ enum EntryProbe {
 
 fn entry_probe(layer: &ConfigValue, rest: &[String]) -> EntryProbe {
   let mut value = layer;
+  let mut is_last = false;
   for key in rest {
+    is_last |= hides_lower_layers(value);
     match value {
       | ConfigValue::Object(object) => match object.get(key) {
         | Some(child) => value = child,
-        | None => {
-          let is_closed = object.value_kind() == ValueKind::ClosedObject;
-          return if is_closed { EntryProbe::HiddenByObject } else { EntryProbe::Absent };
-        },
+        | None => return if is_last { EntryProbe::HiddenByObject } else { EntryProbe::Absent },
       },
       | ConfigValue::Unresolved(_) => return EntryProbe::UnresolvedPrefix,
       | _ => return EntryProbe::HiddenByNonObject,
     }
   }
-  EntryProbe::Defined
+  if is_last || hides_lower_layers(value) {
+    EntryProbe::DefinedLast
+  } else {
+    EntryProbe::Defined
+  }
+}
+
+/// Whether a merge ends with `value`, so that no layer below it counts.
+fn hides_lower_layers(value: &ConfigValue) -> bool {
+  !matches!(value.value_kind(), ValueKind::Object | ValueKind::Unresolved)
 }
 
 /// Whether `entry` has a value only as a whole.

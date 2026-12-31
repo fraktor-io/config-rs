@@ -3,6 +3,7 @@
 //! Configuration query surface over a parsed [`ConfigObject`] root.
 
 use alloc::{
+  borrow::Cow,
   collections::BTreeMap,
   string::{String, ToString},
   vec,
@@ -257,7 +258,7 @@ impl Config {
   /// value, [`ConfigError::WrongType`] when a parent is not an object, and
   /// [`ConfigError::NotResolved`] when a substitution must be resolved first.
   pub fn get_is_null(&self, path: &str) -> Result<bool, ConfigError> {
-    Ok(matches!(self.lookup_value(path)?, ConfigValue::Null(_)))
+    Ok(matches!(*self.lookup_value(path)?, ConfigValue::Null(_)))
   }
 
   /// Returns the [`ConfigValue`] at `path`, including `Null` when explicitly null.
@@ -268,7 +269,7 @@ impl Config {
   /// value, [`ConfigError::WrongType`] when a parent is not an object, and
   /// [`ConfigError::NotResolved`] when a substitution must be resolved first.
   pub fn get_value(&self, path: &str) -> Result<ConfigValue, ConfigError> {
-    self.lookup_value(path).cloned()
+    self.lookup_value(path).map(Cow::into_owned)
   }
 
   /// Reads `path` as a string, converting numbers and booleans per `HOCON.md`.
@@ -278,7 +279,7 @@ impl Config {
   /// Fails as [`Self::get_value`] does, and returns [`ConfigError::Null`] when the value is `null`
   /// and [`ConfigError::WrongType`] when it is not a scalar.
   pub fn get_string(&self, path: &str) -> Result<String, ConfigError> {
-    to_string(path, self.lookup_non_null(path)?)
+    to_string(path, &*self.lookup_non_null(path)?)
   }
 
   /// Reads `path` as a boolean, accepting `true`/`yes`/`on` and `false`/`no`/`off` strings.
@@ -288,7 +289,7 @@ impl Config {
   /// Fails as [`Self::get_value`] does, and returns [`ConfigError::Null`] when the value is `null`
   /// and [`ConfigError::WrongType`] when it is not a boolean or a string that stands for one.
   pub fn get_bool(&self, path: &str) -> Result<bool, ConfigError> {
-    to_bool(path, self.lookup_non_null(path)?)
+    to_bool(path, &*self.lookup_non_null(path)?)
   }
 
   /// Reads `path` as a signed 32-bit integer with range checking.
@@ -299,7 +300,7 @@ impl Config {
   /// [`ConfigError::WrongType`] when it is not a number or a string that holds one, and
   /// [`ConfigError::BadValue`] when it is outside the 32-bit integer range.
   pub fn get_int(&self, path: &str) -> Result<i32, ConfigError> {
-    to_int(path, self.lookup_non_null(path)?)
+    to_int(path, &*self.lookup_non_null(path)?)
   }
 
   /// Reads `path` as a signed 64-bit integer with range checking.
@@ -310,7 +311,7 @@ impl Config {
   /// [`ConfigError::WrongType`] when it is not a number or a string that holds one, and
   /// [`ConfigError::BadValue`] when it is outside the 64-bit integer range.
   pub fn get_long(&self, path: &str) -> Result<i64, ConfigError> {
-    to_long(path, self.lookup_non_null(path)?)
+    to_long(path, &*self.lookup_non_null(path)?)
   }
 
   /// Reads `path` as an IEEE 754 `f64`, which is infinite for a number beyond its range.
@@ -320,7 +321,7 @@ impl Config {
   /// Fails as [`Self::get_value`] does, and returns [`ConfigError::Null`] when the value is `null`
   /// and [`ConfigError::WrongType`] when it is not a number or a string that holds one.
   pub fn get_double(&self, path: &str) -> Result<f64, ConfigError> {
-    to_double(path, self.lookup_non_null(path)?)
+    to_double(path, &*self.lookup_non_null(path)?)
   }
 
   /// Reads `path` as a non-negative [`Duration`] with exact decimal arithmetic (OD-10, OD-11).
@@ -331,7 +332,7 @@ impl Config {
   /// [`ConfigError::WrongType`] when it is not a number or a string, and [`ConfigError::BadValue`] when
   /// it is no duration, is negative, or does not fit in [`Duration`].
   pub fn get_duration(&self, path: &str) -> Result<Duration, ConfigError> {
-    to_duration(path, self.lookup_non_null(path)?)
+    to_duration(path, &*self.lookup_non_null(path)?)
   }
 
   /// Reads `path` as a non-negative count of `unit`, truncated toward zero.
@@ -342,7 +343,7 @@ impl Config {
   /// [`ConfigError::WrongType`] when it is not a number or a string, and [`ConfigError::BadValue`] when
   /// it is no duration, is negative, or the count does not fit in `u64`.
   pub fn get_duration_in(&self, path: &str, unit: DurationUnit) -> Result<u64, ConfigError> {
-    to_duration_in(path, self.lookup_non_null(path)?, unit)
+    to_duration_in(path, &*self.lookup_non_null(path)?, unit)
   }
 
   /// Reads `path` as a signed nanosecond count (`i128`, OD-10).
@@ -353,7 +354,7 @@ impl Config {
   /// [`ConfigError::WrongType`] when it is not a number or a string, and [`ConfigError::BadValue`] when
   /// it is no duration or does not fit in `i128` nanoseconds.
   pub fn get_duration_nanos(&self, path: &str) -> Result<i128, ConfigError> {
-    to_duration_nanos(path, self.lookup_non_null(path)?)
+    to_duration_nanos(path, &*self.lookup_non_null(path)?)
   }
 
   /// Reads `path` as an exact `u64` byte count, failing above `u64::MAX`.
@@ -364,7 +365,7 @@ impl Config {
   /// [`ConfigError::WrongType`] when it is not a number or a string, and [`ConfigError::BadValue`] when
   /// it is no memory size, is negative, or does not fit in `u64`.
   pub fn get_bytes(&self, path: &str) -> Result<u64, ConfigError> {
-    to_bytes(path, self.lookup_non_null(path)?)
+    to_bytes(path, &*self.lookup_non_null(path)?)
   }
 
   /// Reads `path` as an exact `u128` [`MemorySize`] (HOCON analogue: `getMemorySize`).
@@ -375,7 +376,7 @@ impl Config {
   /// [`ConfigError::WrongType`] when it is not a number or a string, and [`ConfigError::BadValue`] when
   /// it is no memory size, is negative, or does not fit in `u128`.
   pub fn get_memory_size(&self, path: &str) -> Result<MemorySize, ConfigError> {
-    to_memory_size(path, self.lookup_non_null(path)?)
+    to_memory_size(path, &*self.lookup_non_null(path)?)
   }
 
   /// Reads `path` as a nested sub-[`Config`].
@@ -395,7 +396,7 @@ impl Config {
   /// Fails as [`Self::get_value`] does, and returns [`ConfigError::Null`] when the value is `null`
   /// and [`ConfigError::WrongType`] when it is not an object.
   pub fn get_object(&self, path: &str) -> Result<ConfigObject, ConfigError> {
-    to_object(path, self.lookup_non_null(path)?)
+    to_object(path, &*self.lookup_non_null(path)?)
   }
 
   /// Reads `path` as a list.
@@ -511,12 +512,12 @@ impl Config {
     convert: impl Fn(&str, &ConfigValue) -> Result<T, ConfigError>,
   ) -> Result<Vec<T>, ConfigError> {
     let value = self.lookup_non_null(path)?;
-    let items: Vec<&ConfigValue> = match value {
+    let items: Vec<&ConfigValue> = match &*value {
       | ConfigValue::List(items, _) => items.iter().collect(),
       | ConfigValue::Object(object) => indexed_values(object.entries()),
       | _ => Vec::new(),
     };
-    if items.is_empty() && !matches!(value, ConfigValue::List(..)) {
+    if items.is_empty() && !matches!(*value, ConfigValue::List(..)) {
       return Err(wrong_type(path, "list", value.type_name()));
     }
     if items.iter().any(|item| !item.is_resolved()) {
@@ -527,22 +528,23 @@ impl Config {
 
   fn has_path_inner(&self, path: &str, allow_null: bool) -> Result<bool, ConfigError> {
     match self.lookup_value(path) {
-      | Ok(v) => Ok(allow_null || !matches!(v, ConfigValue::Null(_))),
+      | Ok(v) => Ok(allow_null || !matches!(*v, ConfigValue::Null(_))),
       | Err(ConfigError::Missing { .. } | ConfigError::WrongType { .. }) => Ok(false),
       | Err(err) => Err(err),
     }
   }
 
-  fn lookup_value(&self, path_str: &str) -> Result<&ConfigValue, ConfigError> {
+  fn lookup_value(&self, path_str: &str) -> Result<Cow<'_, ConfigValue>, ConfigError> {
     let segs = parse_lookup_segments(path_str)?;
     lookup_segments(&self.root, &segs, path_str)
   }
 
-  fn lookup_non_null(&self, path_str: &str) -> Result<&ConfigValue, ConfigError> {
-    match self.lookup_value(path_str)? {
-      | ConfigValue::Null(_) => Err(ConfigError::Null { path: path_str.to_string() }),
-      | val => Ok(val),
+  fn lookup_non_null(&self, path_str: &str) -> Result<Cow<'_, ConfigValue>, ConfigError> {
+    let value = self.lookup_value(path_str)?;
+    if matches!(*value, ConfigValue::Null(_)) {
+      return Err(ConfigError::Null { path: path_str.to_string() });
     }
+    Ok(value)
   }
 }
 
@@ -626,11 +628,11 @@ fn lookup_segments<'a>(
   root: &'a ConfigObject,
   segs: &[String],
   full_path: &str,
-) -> Result<&'a ConfigValue, ConfigError> {
+) -> Result<Cow<'a, ConfigValue>, ConfigError> {
   let missing = || ConfigError::Missing { path: full_path.to_string() };
   let not_resolved = || ConfigError::NotResolved { path: full_path.to_string() };
   let (first, rest) = segs.split_first().ok_or_else(missing)?;
-  let mut layers = visible_layers(root.get(first));
+  let (mut layers, mut kind) = visible_layers(root.get(first));
   for (depth, seg) in rest.iter().enumerate() {
     match layers.first() {
       | None | Some(ConfigValue::Null(_)) => return Err(missing()),
@@ -638,7 +640,7 @@ fn lookup_segments<'a>(
       | Some(ConfigValue::Object(_)) => {},
       | Some(other) => return Err(wrong_type(&render_path_segments(&segs[..=depth]), "object", other.type_name())),
     }
-    layers = visible_layers(layers.iter().filter_map(|layer| match layer {
+    (layers, kind) = visible_layers(layers.iter().filter_map(|layer| match layer {
       | ConfigValue::Object(object) => object.get(seg),
       // The layer may still define the key, so it stays pending below it.
       | ConfigValue::Unresolved(_) => Some(*layer),
@@ -647,20 +649,34 @@ fn lookup_segments<'a>(
   }
   match layers.as_slice() {
     | [] => Err(missing()),
-    // An object that merges with further layers has no complete value before resolution.
-    | [ConfigValue::Unresolved(_), ..] | [ConfigValue::Object(_), _, ..] => Err(not_resolved()),
-    | [found, ..] => Ok(found),
+    | [ConfigValue::Unresolved(_)] => Err(not_resolved()),
+    | [only] if only.value_kind() == kind => Ok(Cow::Borrowed(*only)),
+    | _ => merged_object(&layers, kind).map(Cow::Owned).ok_or_else(not_resolved),
   }
 }
 
-/// Keeps the values that [`MergeDecision`] lets take part in the merge, winner first.
-fn visible_layers<'a>(values: impl IntoIterator<Item = &'a ConfigValue>) -> Vec<&'a ConfigValue> {
+/// The object that `layers` merge to, winner first. With an unresolved layer it has no complete value before resolution.
+/// The `kind` of the merge tells whether it has hidden a value of another kind, and so ignores later fallbacks.
+fn merged_object(layers: &[&ConfigValue], kind: ValueKind) -> Option<ConfigValue> {
+  let mut merged: Option<ConfigObject> = None;
+  for layer in layers {
+    let ConfigValue::Object(object) = layer else {
+      return None;
+    };
+    merged = Some(merged.map_or_else(|| object.clone(), |top| top.with_fallback(object)));
+  }
+  let merged = merged?;
+  Some(ConfigValue::Object(if kind == ValueKind::ClosedObject { merged.with_ignores_fallbacks() } else { merged }))
+}
+
+/// Keeps the values that [`MergeDecision`] lets take part in the merge, winner first, and tells the kind of the result.
+fn visible_layers<'a>(values: impl IntoIterator<Item = &'a ConfigValue>) -> (Vec<&'a ConfigValue>, ValueKind) {
   let mut layers = Vec::new();
   let mut merged = ValueKind::Absent;
   for value in values {
     merged = push_visible_layer(&mut layers, merged, value);
   }
-  layers
+  (layers, merged)
 }
 
 fn push_visible_layer<'a>(layers: &mut Vec<&'a ConfigValue>, merged: ValueKind, value: &'a ConfigValue) -> ValueKind {

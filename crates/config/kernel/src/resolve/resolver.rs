@@ -1049,6 +1049,7 @@ impl Resolver<'_> {
         | _ => Cow::Borrowed(layer),
       };
       self.enter_stack_layer(&layers[index..]);
+      let exposures = self.exposures;
       let (slot, is_met) = match (self.known_layer(current_path, layers, index), repeated.take()) {
         | (Some(known), _) => (ResolvedSlot::Value(known), true),
         | (None, Some(slot)) => (slot, false),
@@ -1059,10 +1060,11 @@ impl Resolver<'_> {
           })
         })?,
       };
-      // The same reference gives the same in the next layer. Evaluating it there again would double the steps at each
-      // level of `a = ${?b}, a = ${?b}`.
+      // The same reference gives the same in the next layer, unless a variable can answer now that could not before.
+      // Evaluating it there again would double the steps at each level of `a = ${?b}, a = ${?b}`.
       let is_reference = matches!(layer, ConfigValue::Unresolved(Unresolved::Substitution { .. }));
-      if is_reference && !is_met && layers.get(index + 1) == Some(layer) {
+      let is_same_below = is_reference && !is_met && self.exposures == exposures;
+      if is_same_below && layers.get(index + 1) == Some(layer) {
         repeated = Some(slot.clone());
       }
       let ResolvedSlot::Value(value) = slot else {
