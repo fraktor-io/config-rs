@@ -191,7 +191,11 @@ impl Config {
   /// Merges this configuration with `fallback`, letting this configuration win on key conflicts.
   ///
   /// Nested objects merge key by key; lists and scalar values hide their fallbacks. Grouping of
-  /// three or more `with_fallback` calls does not change the result.
+  /// three or more `with_fallback` calls does not change the result of resolved configurations.
+  ///
+  /// Before the resolve, a list with a substitution in it keeps its fallback. An object above such a list hides it, so
+  /// `(a + b) + c` drops the value in `c` that `a + (b + c)` keeps as a layer. The resolve of the second form also reads
+  /// the substitutions of the list, as in Lightbend config. Adding the fallbacks one by one, winner first, avoids that.
   pub fn with_fallback(&self, fallback: &Self) -> Self {
     Self::from_object(self.root.with_fallback(&fallback.root))
   }
@@ -201,8 +205,16 @@ impl Config {
   ///
   /// Nested objects (including empty objects) are traversed recursively rather than emitted as
   /// leaf entries, so each returned key is a rendered path expression (quoted where required) that
-  /// resolves back via [`Self::get_value`] and [`Self::has_path`] at any tree depth.
-  pub fn entries(&self) -> Vec<(String, &ConfigValue)> {
+  /// leads to its value at any tree depth. Before the resolve, a substitution is one entry, and so is a
+  /// concatenation or a list with a substitution in it. Each of them stays one entry on top of other layers.
+  ///
+  /// Upstream analogue: Lightbend config `Config.entrySet`.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ConfigError::NotResolved`] with the path of an object that must merge with the layers below it first, as in
+  /// `p = ${?u}, p.z = 2` and in `p = 1, p.c = ${?u}`. A resolved configuration has no such object.
+  pub fn entries(&self) -> Result<Vec<(String, Cow<'_, ConfigValue>)>, ConfigError> {
     let mut out = Vec::new();
     let mut prefix: Vec<String> = Vec::new();
     let mut stack = vec![self.root.entries().iter()];
@@ -212,22 +224,21 @@ impl Config {
         let _ = prefix.pop();
         continue;
       };
+      prefix.push(key.clone());
       match value {
         | ConfigValue::Null(_) => {},
         | ConfigValue::Object(child) => {
-          if !child.is_empty() {
-            prefix.push(key.clone());
-            stack.push(child.entries().iter());
-          }
+          stack.push(child.entries().iter());
+          continue;
         },
-        | _ => {
-          prefix.push(key.clone());
-          out.push((render_path_segments(&prefix), value));
-          let _ = prefix.pop();
+        | _ if matches!(top_layer(value), ConfigValue::Object(_)) => {
+          return Err(ConfigError::NotResolved { path: render_path_segments(&prefix) });
         },
+        | _ => out.push((render_path_segments(&prefix), Cow::Borrowed(value))),
       }
+      let _ = prefix.pop();
     }
-    out
+    Ok(out)
   }
 
   /// Returns `true` when `path` exists and its value is not `null`.
@@ -667,6 +678,21 @@ fn merged_object(layers: &[&ConfigValue], kind: ValueKind) -> Option<ConfigValue
   }
   let merged = merged?;
   Some(ConfigValue::Object(if kind == ValueKind::ClosedObject { merged.with_ignores_fallbacks() } else { merged }))
+}
+
+/// The layer that wins in the merge stack of `value`, or `value` itself when it waits for no merge.
+fn top_layer(mut value: &ConfigValue) -> &ConfigValue {
+  while let ConfigValue::Unresolved(unresolved) = value {
+    value = match unresolved {
+      | Unresolved::DelayedMerge(layers, _) => match layers.first() {
+        | Some(top) => top,
+        | None => break,
+      },
+      | Unresolved::Copied { value, .. } => value,
+      | Unresolved::Substitution { .. } | Unresolved::Concatenation(..) => break,
+    };
+  }
+  value
 }
 
 /// Keeps the values that [`MergeDecision`] lets take part in the merge, winner first, and tells the kind of the result.

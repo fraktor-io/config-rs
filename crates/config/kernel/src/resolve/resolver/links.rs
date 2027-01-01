@@ -7,7 +7,7 @@ use alloc::{
   string::String,
   vec::Vec,
 };
-use core::mem::replace;
+use core::mem::{replace, take};
 
 use fraktor_config_domain::resolve::CycleCut;
 
@@ -41,6 +41,9 @@ pub(super) struct Question {
   pub(super) is_probe: bool,
   /// How often a resolved object had exposed omissions when the link was asked for. A variable may answer after that.
   pub(super) exposures: u64,
+  /// Whether the lookup stands in a field that it has met again. An entry that it finds there belongs to the evaluation of
+  /// that field, and does not lead back (`Resolver::visit_of_entry`).
+  pub(super) is_reentered: bool,
 }
 
 /// The links of one lookup, and what they gave as an `Answer`.
@@ -52,27 +55,34 @@ pub(super) struct Links<Answer> {
   start: usize,
   /// The links that are being followed, the outermost first.
   followed: Vec<Link>,
-  /// The links that were followed to their end.
-  finished: BTreeSet<Link>,
+  /// The links that were read since the innermost one of them was entered.
+  reads: BTreeSet<Link>,
   /// How often a link led back to one that is being followed.
   cycles: usize,
   /// The lowest layer the lookup has gone into that overlaps with the link being followed, or with one behind it.
   overlap: CycleCut,
-  known: BTreeMap<Question, Answer>,
+  known: BTreeMap<Question, Known<Answer>>,
+}
+
+/// An answer, and the links that were read to find it. It depends on no other layers than theirs.
+struct Known<Answer> {
+  answer: Answer,
+  reads: BTreeSet<Link>,
 }
 
 /// What [`Links`] had recorded when a link was entered.
 pub(super) struct EnteredLink {
   cycles: usize,
   overlap: CycleCut,
+  reads: BTreeSet<Link>,
 }
 
-impl<Answer> Links<Answer> {
+impl<Answer: Clone> Links<Answer> {
   pub(super) const fn new(start: usize) -> Self {
     Self {
       start,
       followed: Vec::new(),
-      finished: BTreeSet::new(),
+      reads: BTreeSet::new(),
       cycles: 0,
       overlap: CycleCut::new(),
       known: BTreeMap::new(),
@@ -90,17 +100,21 @@ impl<Answer> Links<Answer> {
     is_met
   }
 
-  /// The known answer to `question`. It does not hold inside the merge stack of a field that a finished link has read.
-  pub(super) fn answer(&self, question: &Question, layers: &[ActiveLayer]) -> Option<&Answer> {
-    let answer = self.known.get(question)?;
-    let is_apart = |layer: &ActiveLayer| !self.finished.iter().any(|link| link.overlaps(layer));
-    layers[self.start..].iter().all(is_apart).then_some(answer)
+  /// The known answer to `question`. It does not hold inside the merge stack of a field that was read to find it.
+  pub(super) fn answer(&mut self, question: &Question, layers: &[ActiveLayer]) -> Option<Answer> {
+    let known = self.known.get(question)?;
+    let is_apart = |layer: &ActiveLayer| !known.reads.iter().any(|link| link.overlaps(layer));
+    if !layers[self.start..].iter().all(is_apart) {
+      return None;
+    }
+    self.reads.extend(known.reads.iter().cloned());
+    Some(known.answer.clone())
   }
 
   /// Records that `link` is read without being followed, while `layers` are active.
   pub(super) fn read(&mut self, link: Link, layers: &[ActiveLayer]) {
     self.mark_overlap(&link, layers);
-    let _ = self.finished.insert(link);
+    let _ = self.reads.insert(link);
   }
 
   fn mark_overlap(&mut self, link: &Link, layers: &[ActiveLayer]) {
@@ -110,22 +124,34 @@ impl<Answer> Links<Answer> {
   }
 
   pub(super) fn enter(&mut self, link: Link, layers: &[ActiveLayer]) -> EnteredLink {
-    let entered = EnteredLink { cycles: self.cycles, overlap: replace(&mut self.overlap, CycleCut::new()) };
+    let entered = EnteredLink {
+      cycles: self.cycles,
+      overlap: replace(&mut self.overlap, CycleCut::new()),
+      reads: take(&mut self.reads),
+    };
     self.mark_overlap(&link, layers);
     self.followed.push(link);
     entered
   }
 
-  /// Ends the link that is being followed. Returns whether it gives the same wherever this lookup meets it again: it has
-  /// met no cycle, and has read no field that one of the `depth` active layers belongs to.
-  pub(super) fn leave(&mut self, entered: EnteredLink, depth: usize) -> bool {
-    self.finished.extend(self.followed.pop());
+  /// Ends the link that is being followed. Returns the links that were read for it, itself included, when it gives the
+  /// same wherever this lookup meets it again: it has met no cycle, and has read no field that one of the `depth` active
+  /// layers belongs to.
+  pub(super) fn leave(&mut self, entered: EnteredLink, depth: usize) -> Option<BTreeSet<Link>> {
+    self.reads.extend(self.followed.pop());
+    let reads = replace(&mut self.reads, entered.reads);
     let is_apart = self.overlap.end_visit(depth);
     self.overlap = entered.overlap.join(self.overlap);
-    is_apart && self.cycles == entered.cycles
+    if !is_apart || self.cycles != entered.cycles {
+      self.reads.extend(reads);
+      return None;
+    }
+    self.reads.extend(reads.iter().cloned());
+    Some(reads)
   }
 
-  pub(super) fn know(&mut self, question: Question, answer: Answer) {
-    let _ = self.known.insert(question, answer);
+  /// Keeps the `answer` to `question`, and the links that [`Self::leave`] has returned for it.
+  pub(super) fn know(&mut self, question: Question, answer: Answer, reads: BTreeSet<Link>) {
+    let _ = self.known.insert(question, Known { answer, reads });
   }
 }

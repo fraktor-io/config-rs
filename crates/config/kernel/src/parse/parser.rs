@@ -54,12 +54,10 @@ impl ParsedValue {
       | Self::Object(_) => ConcatKind::Object,
     }
   }
-}
 
-impl ParsedObject {
-  /// Whether a substitution has to be resolved before the object has its value.
+  /// Whether a substitution has to be resolved before the value is complete.
   fn has_unresolved(&self) -> bool {
-    let mut left: Vec<&ParsedValue> = self.entries.values().collect();
+    let mut left = vec![self];
     while let Some(value) = left.pop() {
       match value {
         | ParsedValue::Scalar(ConfigValue::Unresolved(_)) => return true,
@@ -69,6 +67,12 @@ impl ParsedObject {
       }
     }
     false
+  }
+}
+
+impl ParsedObject {
+  fn has_unresolved(&self) -> bool {
+    self.entries.values().any(ParsedValue::has_unresolved)
   }
 
   fn has_index_key(&self) -> bool {
@@ -640,7 +644,9 @@ fn try_merge_pair(
   key: String,
   incoming: ParsedValue,
 ) -> Option<(String, ParsedObject, ParsedObject)> {
-  if is_unresolved_parsed(&incoming) {
+  let is_open_list =
+    matches!(incoming, ParsedValue::List(..)) && entries.contains_key(&key) && incoming.has_unresolved();
+  if is_open_list || is_unresolved_parsed(&incoming) {
     let combined = match entries.remove(&key) {
       | Some(existing) => ParsedValue::Scalar(delay_merge(materialize_value(incoming), materialize_value(existing))),
       | None => incoming,

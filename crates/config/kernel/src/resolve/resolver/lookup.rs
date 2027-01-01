@@ -687,8 +687,9 @@ impl Resolver<'_> {
       optional: reference.optional,
       is_probe: self.asks_for_entry,
       exposures: self.exposures,
+      is_reentered: self.has_reentered_layer(),
     };
-    let known = links.answer(&question, &self.active_layers).filter(|_| is_plain).cloned();
+    let known = if is_plain { links.answer(&question, &self.active_layers) } else { None };
     let (outcome, holds_everywhere) = match known {
       | Some(outcome) => (outcome, true),
       | None => {
@@ -701,10 +702,10 @@ impl Resolver<'_> {
         let depth = self.active_layers.len();
         let holds_everywhere = self.walk_cut.end_visit(depth);
         self.walk_cut = around.join(self.walk_cut);
-        let is_same_everywhere = links.leave(entered, depth) && holds_everywhere;
+        let reads = links.leave(entered, depth).filter(|_| is_plain && holds_everywhere);
         let outcome = outcome?;
-        if is_plain && is_same_everywhere && !outcome.as_ref().is_some_and(marks_stack) {
-          links.know(question, outcome.clone());
+        if let Some(reads) = reads.filter(|_| !outcome.as_ref().is_some_and(marks_stack)) {
+          links.know(question, outcome.clone(), reads);
         }
         (outcome, holds_everywhere)
       },
@@ -779,13 +780,18 @@ impl Resolver<'_> {
     if self.active_layers.iter().any(is_part_of_whole) {
       return None;
     }
-    let is_walked = |place: usize| self.walks.first().is_none_or(|walk| walk.owns(place));
-    let (walked, evaluated): (Vec<_>, Vec<_>) =
-      self.active_layers.iter().enumerate().partition(|&(place, _)| is_walked(place));
-    if walked.iter().any(|(_, layer)| evaluated.iter().any(|(_, own)| own.looks_back && own.field == layer.field)) {
+    if self.has_reentered_layer() {
       return None;
     }
     self.visit_stack.as_slice().iter().position(|&id| self.id_paths[id as usize].segments() == path)
+  }
+
+  /// Whether the outermost lookup has met a field again that is being evaluated.
+  fn has_reentered_layer(&self) -> bool {
+    let is_walked = |place: usize| self.walks.first().is_none_or(|walk| walk.owns(place));
+    let (walked, evaluated): (Vec<_>, Vec<_>) =
+      self.active_layers.iter().enumerate().partition(|&(place, _)| is_walked(place));
+    walked.iter().any(|(_, layer)| evaluated.iter().any(|(_, own)| own.looks_back && own.field == layer.field))
   }
 
   /// Whether `value`, which a lookup found for the field at `path`, is handed on with that field.

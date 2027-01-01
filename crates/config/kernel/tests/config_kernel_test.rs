@@ -656,7 +656,7 @@ fn hocon_automatic_type_conversions_and_boolean_words() {
 
 #[test]
 fn hocon_entries_flattens_leaves_quotes_paths_and_excludes_nulls() {
-  assert!(Config::empty().entries().is_empty());
+  assert!(Config::empty().entries().expect("no entries").is_empty());
   let doc = concat!(
     "a.x = 1\n",
     "a.y = null\n",
@@ -668,15 +668,15 @@ fn hocon_entries_flattens_leaves_quotes_paths_and_excludes_nulls() {
     "list = [1, 2]\n",
   );
   let cfg = Config::parse_str(doc).expect("entries doc");
-  let entries = cfg.entries();
+  let entries = cfg.entries().expect("resolved entries");
   let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
   assert_eq!(keys, vec!["\"\".leaf", "a.x", "\"b.c\".\"has space\"", "list"]);
   for (path, val) in &entries {
     assert_eq!(cfg.has_path(path), Ok(true), "has_path({path})");
-    assert_eq!(cfg.get_value(path), Ok((*val).clone()), "get_value({path})");
+    assert_eq!(cfg.get_value(path), Ok(val.clone().into_owned()), "get_value({path})");
   }
   assert!(cfg.get_object("a.empty").expect("empty obj").is_empty());
-  assert!(Config::parse_str("a = {}").expect("only empty object").entries().is_empty());
+  assert!(Config::parse_str("a = {}").expect("only empty object").entries().expect("no entries").is_empty());
 }
 
 #[test]
@@ -684,12 +684,12 @@ fn hocon_deep_entries_round_trip_past_path_expr_max_depth() {
   for (nested_objects, expected) in [(PathExpr::MAX_DEPTH, 1_i32), (127, 2_i32)] {
     let doc = format!("{}z = {expected}{}", "a {".repeat(nested_objects), "}".repeat(nested_objects));
     let cfg = Config::parse_str(&doc).expect("deep doc within default nesting budget");
-    let entries = cfg.entries();
+    let entries = cfg.entries().expect("resolved entries");
     assert_eq!(entries.len(), 1);
     let (path, val) = &entries[0];
     assert_eq!(path.split('.').count(), nested_objects + 1);
     assert_eq!(cfg.has_path(path), Ok(true));
-    assert_eq!(cfg.get_value(path), Ok((*val).clone()));
+    assert_eq!(cfg.get_value(path), Ok(val.clone().into_owned()));
     assert_eq!(cfg.get_int(path), Ok(expected));
   }
 
@@ -713,11 +713,11 @@ fn hocon_deep_entries_round_trip_past_path_expr_max_depth() {
   }
   let root = ConfigObject::new(BTreeMap::from([("d0".to_string(), cur)]), origin);
   let manual = Config::from_object(root);
-  let entries = manual.entries();
+  let entries = manual.entries().expect("resolved entries");
   assert_eq!(entries.len(), 1);
   let (deep_path, deep_val) = &entries[0];
   assert_eq!(manual.has_path(deep_path), Ok(true));
-  assert_eq!(manual.get_value(deep_path), Ok((*deep_val).clone()));
+  assert_eq!(manual.get_value(deep_path), Ok(deep_val.clone().into_owned()));
   assert_eq!(manual.get_int(deep_path), Ok(99));
   assert!(matches!(
     manual.get_int(&format!("{deep_path}.extra")),

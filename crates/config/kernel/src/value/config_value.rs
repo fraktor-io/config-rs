@@ -179,7 +179,8 @@ impl ConfigValue {
   ///
   /// Two objects merge recursively with `self` winning. Non-object values and lists ignore their
   /// fallback, and an object that hides a non-object fallback ignores any subsequent fallbacks.
-  /// A merge whose outcome depends on an unresolved side is kept for resolution.
+  /// A merge whose outcome depends on an unresolved side is kept for resolution. A list with a substitution in it
+  /// keeps its fallback as well.
   pub fn with_fallback(&self, fallback: &Self) -> Self {
     match MergeDecision::decide(self.value_kind(), fallback.value_kind()) {
       | MergeDecision::MergeObjects => match (self, fallback) {
@@ -189,6 +190,9 @@ impl ConfigValue {
       | MergeDecision::DelayMerge => delay_merge(self.clone(), fallback.clone()),
       | MergeDecision::CloseWinner if !self.is_resolved() => delay_merge(self.clone(), fallback.clone()),
       | MergeDecision::CloseWinner => self.with_ignores_fallbacks(),
+      | MergeDecision::KeepWinner if matches!(self, Self::List(..)) && !self.is_resolved() => {
+        delay_merge(self.clone(), fallback.clone())
+      },
       | MergeDecision::KeepWinner | MergeDecision::KeepAbsent => self.clone(),
       | MergeDecision::TakeFallback => fallback.clone(),
     }

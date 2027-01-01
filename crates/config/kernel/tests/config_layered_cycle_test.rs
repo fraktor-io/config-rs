@@ -351,13 +351,39 @@ fn an_entry_that_leads_back_to_the_object_below_its_reader_closes_the_cycle() {
   assert_outcomes(with_env, &rows);
 }
 
-/// `b01 = ${?b02}, b01 = ${?b02}, ...` down to `${?p.q}`, where `p.x` and `p.q.x` close a cycle through all levels.
-fn repeated_layers(levels: usize) -> (String, String) {
+/// `b01 = ${?b02}, b01 = ${?b02}, ...` down to two layers that refer to `end`, and the objects of all levels, which have
+/// the fields of `object`. Every name stands below `prefix`.
+fn two_layers_at_each_level(levels: usize, prefix: &str, end: &str, object: &str) -> (String, String) {
   let names: Vec<String> = (1..=levels).map(|level| format!("b{level:02}")).collect();
-  let targets = names.iter().skip(1).map(String::as_str).chain(["p.q"]);
-  let layers: String = names.iter().zip(targets).map(|(name, to)| format!("{name} = ${{?{to}}}, ").repeat(2)).collect();
-  let objects: String = names.iter().map(|name| format!(r#""{name}":{{}},"#)).collect();
-  (format!("{layers}p.x = ${{?b01.x}}, p.q.x = ${{?p.x}}"), format!(r#"{{{objects}"p":{{"q":{{}}}}}}"#))
+  let targets = names.iter().skip(1).map(|name| format!("{prefix}{name}")).chain([end.to_owned()]);
+  let layer = |(name, to): (&String, String)| format!("{prefix}{name} = ${{?{to}}}, ").repeat(2);
+  let objects: Vec<String> = names.iter().map(|name| format!(r#""{name}":{object}"#)).collect();
+  (names.iter().zip(targets).map(layer).collect(), objects.join(","))
+}
+
+/// The layers end at `${?p.q}`, where `p.x` and `p.q.x` close a cycle through all levels.
+fn repeated_layers(levels: usize) -> (String, String) {
+  let (layers, objects) = two_layers_at_each_level(levels, "", "p.q", "{}");
+  (format!("{layers}p.x = ${{?b01.x}}, p.q.x = ${{?p.x}}"), format!(r#"{{{objects},"p":{{"q":{{}}}}}}"#))
+}
+
+/// The layers end at `e`, whose entry refers to an object with an entry that has no value.
+fn repeated_layers_above_an_omission(levels: usize) -> (String, String) {
+  let (layers, objects) = two_layers_at_each_level(levels, "", "e", r#"{"k":{"z":{}}}"#);
+  (
+    format!("{layers}e = {{ k = ${{?g}} }}, g.c = ${{?u}}, g.z = {{}}"),
+    format!(r#"{{{objects},"e":{{"k":{{"z":{{}}}}}},"g":{{"z":{{}}}}}}"#),
+  )
+}
+
+/// The same layers below `c`, and a reader that enters them at the first level. The fields of the other document are
+/// resolved in the order of their hashes, which may begin near the last level.
+fn read_layers_above_an_omission(levels: usize) -> (String, String) {
+  let (layers, objects) = two_layers_at_each_level(levels, "c.", "e", r#"{"k":{"z":{}}}"#);
+  (
+    format!("a = ${{?c.b01}}, {layers}e = {{ k = ${{?g}} }}, g.c = ${{?u}}, g.z = {{}}"),
+    format!(r#"{{"a":{{"k":{{"z":{{}}}}}},"c":{{{objects}}},"e":{{"k":{{"z":{{}}}}}},"g":{{"z":{{}}}}}}"#),
+  )
 }
 
 /// Each level has two equal layers. Following both of them to the end would double the steps at each level, and take
@@ -372,13 +398,52 @@ fn repeated_optional_layers_do_not_double_the_steps_at_each_level() {
   }
 }
 
+/// The search for `b01.k.c` goes through the layers of `b02.k`, which were read before, and asks there for `b03.k` again.
+/// That answer does not depend on `b02.k`. To look it up anew would double the steps at each level, and take more than
+/// the default limit from 21 to 34 levels, and from 12 to 25 levels below `c` (#10).
+#[test]
+fn repeated_layers_above_an_omission_do_not_double_the_steps_at_each_level() {
+  for levels in [1, 2, 12, 18, 21, 25, 30, 34, 40, 50] {
+    for document in [repeated_layers_above_an_omission, read_layers_above_an_omission] {
+      let (hocon, expected) = document(levels);
+      for resolve in [without_env, with_empty_env, with_env] {
+        assert_eq!(resolve(&hocon), expected, "{levels} levels of {hocon}");
+      }
+    }
+  }
+}
+
 #[test]
 fn the_steps_of_repeated_optional_layers_stay_far_below_the_limit() {
-  for (levels, max_steps) in [(5, 500), (10, 1000), (20, 3000)] {
-    let (hocon, expected) = repeated_layers(levels);
+  let cycles = [(5, 500), (10, 1000), (20, 3000)].map(|(levels, steps)| (steps, repeated_layers(levels)));
+  let omissions = [(8, 1000), (20, 2000), (30, 5000), (40, 5000)]
+    .map(|(levels, steps)| (steps, repeated_layers_above_an_omission(levels)));
+  let readers =
+    [(10, 1500), (20, 5000), (40, 5000)].map(|(levels, steps)| (steps, read_layers_above_an_omission(levels)));
+  for (max_steps, (hocon, expected)) in cycles.into_iter().chain(omissions).chain(readers) {
     let options = ResolveOptions::default().with_max_steps(max_steps);
     let resolved = Config::parse_str(&hocon).and_then(|config| config.resolve_with_env(options, &VARIABLES));
-    assert_eq!(outcome(resolved), expected, "{levels} levels in {max_steps} steps");
+    assert_eq!(outcome(resolved), expected, "{max_steps} steps for {hocon}");
+  }
+}
+
+/// The lookup of `d` reads `d.x` for a reader that has met the field again, and for one that has not. Only the second is
+/// led back by `Resolver::visit_of_entry`, so the two have different answers, and none may stand for the other. A
+/// resolution that keeps no answers gives these values.
+///
+/// `com.typesafe:config:1.4.9` gives `{"k":42}` for `d`, where the re-entry rule of `visit_of_entry` gives 42. That rule is
+/// open in #10.
+#[test]
+fn a_reader_that_has_met_its_field_again_does_not_share_its_answers() {
+  let expected = r#"{"a":{"k":{"x":42}},"b":{"k":{"x":42}},"c":{"k":42},"d":42,"f":{"x":42}}"#;
+  let fields = "a.k = ${?f}, f = { x = ${?d} }, d = { k = 42 }, d = ${?b}, d = ${?c.k}";
+  for hocon in [
+    [fields, ", e = ${?d.sub}, c = ${?d}, c = ${?b}, c = ${?e}, c = { k = ${?u} }, b = ${?a}"].concat(),
+    [fields, ", c = ${?d}, c = ${?b}, c = { k = ${?u} }, b = ${?a}"].concat(),
+  ] {
+    for resolve in [without_env, with_empty_env] {
+      assert_eq!(resolve(&hocon), expected, "{hocon}");
+    }
   }
 }
 
