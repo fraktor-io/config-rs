@@ -2,7 +2,7 @@
 
 //! Conformance tests for `with_fallback` and recursive object merging (#1011).
 
-use fraktor_config_kernel::{value::ConfigValue, Config};
+use fraktor_config_kernel::{value::ConfigValue, Config, ConfigError};
 
 fn cfg(input: &str) -> Config {
   Config::parse_str(input).unwrap_or_else(|err| panic!("{input:?}: {err}"))
@@ -215,5 +215,27 @@ fn any_three_configs_merge_associatively() {
         assert_eq!(left.with_fallback(&tail), right.with_fallback(&tail), "with tail: ({a}, {b}, {c})");
       }
     }
+  }
+}
+
+/// An object that is merged with the list first hides it, and no layer below the list counts. Otherwise the list keeps
+/// these layers, and the object waits for all of them. The expected values were observed with both groupings on the
+/// published `com.typesafe:config:1.4.9` (#10).
+#[test]
+fn an_object_above_an_unresolved_list_depends_on_the_grouping() {
+  let object = r#"{"p":{"c":1}}"#;
+  for (list, below, right_value) in [
+    ("p = [${u}]", "p = 2", None),
+    ("p = [${?u}]", "p = 2", Some(object)),
+    ("p = [${?u}]", "p = {d = 3}", Some(object)),
+  ] {
+    let (above, list, below) = (cfg("p.c = 1"), cfg(list), cfg(below));
+    let left = above.with_fallback(&list).with_fallback(&below);
+    assert_eq!(left.entries().map(|entries| entries.len()), Ok(1), "{list}");
+    assert_eq!(left.resolve().map(|config| config.to_string()), Ok(object.to_owned()), "{list}");
+
+    let right = above.with_fallback(&list.with_fallback(&below));
+    assert_eq!(right.entries(), Err(ConfigError::NotResolved { path: "p".into() }), "{list}");
+    assert_eq!(right.resolve().ok().map(|config| config.to_string()).as_deref(), right_value, "{list}");
   }
 }

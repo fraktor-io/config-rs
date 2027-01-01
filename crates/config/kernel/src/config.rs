@@ -191,7 +191,11 @@ impl Config {
   /// Merges this configuration with `fallback`, letting this configuration win on key conflicts.
   ///
   /// Nested objects merge key by key; lists and scalar values hide their fallbacks. Grouping of
-  /// three or more `with_fallback` calls does not change the result.
+  /// three or more `with_fallback` calls does not change the result of resolved configurations.
+  ///
+  /// Before the resolve, a list with a substitution in it keeps its fallback. An object above such a list hides it, so
+  /// `(a + b) + c` drops the value in `c` that `a + (b + c)` keeps as a layer. The resolve of the second form also reads
+  /// the substitutions of the list, as in Lightbend config. Adding the fallbacks one by one, winner first, avoids that.
   pub fn with_fallback(&self, fallback: &Self) -> Self {
     Self::from_object(self.root.with_fallback(&fallback.root))
   }

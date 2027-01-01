@@ -117,7 +117,7 @@ Each table lists the SRS families. The EARS column gives representative statemen
 | SRS-CMRG-001 | Object fallback | When both values are objects, the `with_fallback` operation shall merge them key by key with the receiver winning. | 3 | `#config-object-merging-and-file-merging`, `ConfigTest.merge*` |
 | SRS-CMRG-002 | Non-object hiding | When the receiver value is not an object, the `with_fallback` operation shall ignore the fallback value at that path. | 2 | `ConfigTest.mergeOverrideObjectAndPrimitive`, `ignoredMergesDoNothing` |
 | SRS-CMRG-003 | Lists do not merge | When both values are lists, the `with_fallback` operation shall keep the receiver list unchanged. | 1 | `ConfigTest.testNoMergeLists`, `testListsWithFallback` |
-| SRS-CMRG-004 | Associativity | The merge of three configs shall be the same regardless of grouping. | 1 | `ConfigTest.mergeN`, `mergeOverrideN` |
+| SRS-CMRG-004 | Associativity | The merge of three resolved configs shall be the same regardless of grouping. An object above an unresolved list keeps the layers below the list only when the list and these layers are merged first, as in the published 1.4.9 jar (#10). | 1 | `ConfigTest.mergeN`, `mergeOverrideN` |
 
 ### 3.5 `config_resolution` (CRES)
 
