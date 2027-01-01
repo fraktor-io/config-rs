@@ -38,7 +38,7 @@ use crate::{
     active_layer::ActiveLayer, remembered::Remembered, resolved_slot::ResolvedSlot, stack_progress::StackProgress,
     ResolveOptions,
   },
-  value::{indexed_values, ConcatPart, ConfigObject, ConfigPath, ConfigValue, Origin, Unresolved},
+  value::{ConcatPart, ConfigObject, ConfigPath, ConfigValue, Origin, Unresolved},
 };
 
 /// A path together with the layers that are left to a reference to it, which looks back when they are not `None`. The
@@ -986,23 +986,11 @@ impl Resolver<'_> {
         self.consume_budget(text.len() as u64, 0)?;
         Ok(ConfigValue::String(text, origin))
       },
-      | (ConcatDecision::AppendLists, ConfigValue::List(mut a, origin), ConfigValue::List(b, _)) => {
-        a.extend(b);
-        Ok(ConfigValue::List(a, origin))
+      | (ConcatDecision::AppendLists | ConcatDecision::MergeObjects, mut joined, r) => {
+        joined.join_container(r);
+        Ok(joined)
       },
-      | (ConcatDecision::AppendLists, ConfigValue::List(mut a, origin), ConfigValue::Object(b)) => {
-        a.extend(indexed_values(b.entries().iter().map(|(k, v)| (k.as_str(), v.clone()))));
-        Ok(ConfigValue::List(a, origin))
-      },
-      | (ConcatDecision::AppendLists, ConfigValue::Object(a), ConfigValue::List(b, _)) => {
-        let mut items = indexed_values(a.entries().iter().map(|(k, v)| (k.as_str(), v.clone())));
-        items.extend(b);
-        Ok(ConfigValue::List(items, a.origin().clone()))
-      },
-      | (ConcatDecision::MergeObjects, ConfigValue::Object(a), ConfigValue::Object(b)) => {
-        Ok(ConfigValue::Object(b.with_fallback(&a)))
-      },
-      | _ => Err(ConfigError::WrongType {
+      | (ConcatDecision::Reject, ..) => Err(ConfigError::WrongType {
         path: current_path.render(),
         expected: concat_kind_label(left_kind),
         actual: concat_kind_label(right_kind),

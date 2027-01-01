@@ -198,6 +198,10 @@ impl ConfigValue {
     }
   }
 
+  pub(crate) const fn is_container(&self) -> bool {
+    matches!(self, Self::List(..) | Self::Object(_))
+  }
+
   pub(crate) fn value_kind(&self) -> ValueKind {
     match self {
       | Self::Null(_)
@@ -247,6 +251,24 @@ impl ConfigValue {
       },
       | Self::Object(_) => ConcatKind::Object,
       | _ => ConcatKind::Simple,
+    }
+  }
+
+  /// Appends or merges the list or object `right`, which follows this one in a concatenation. `ConcatDecision` has
+  /// rejected kinds that do not join.
+  pub(crate) fn join_container(&mut self, right: Self) {
+    match (self, right) {
+      | (Self::List(items, _), Self::List(more, _)) => items.extend(more),
+      | (Self::List(items, _), Self::Object(more)) => items.extend(more.indexed_entries()),
+      | (left @ Self::Object(_), Self::List(more, _)) => {
+        if let Self::Object(first) = &*left {
+          let mut items = first.indexed_entries();
+          items.extend(more);
+          *left = Self::List(items, first.origin().clone());
+        }
+      },
+      | (Self::Object(first), Self::Object(second)) => *first = second.with_fallback(first),
+      | _ => {},
     }
   }
 

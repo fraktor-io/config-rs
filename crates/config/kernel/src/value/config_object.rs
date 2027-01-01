@@ -104,6 +104,11 @@ impl ConfigObject {
     &self.origin
   }
 
+  /// The elements of the list that this object stands for next to a list.
+  pub(crate) fn indexed_entries(&self) -> Vec<ConfigValue> {
+    indexed_values(self.entries.iter().map(|(key, value)| (key.as_str(), value.clone())))
+  }
+
   /// Returns the ordered map of direct keys to values.
   pub fn entries(&self) -> &BTreeMap<String, ConfigValue> {
     &self.entries

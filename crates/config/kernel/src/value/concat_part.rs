@@ -23,6 +23,10 @@ impl ConcatPart {
     Self { gap, value, reference: None }
   }
 
+  pub(crate) const fn value_mut(&mut self) -> &mut ConfigValue {
+    &mut self.value
+  }
+
   /// This part with the value that a partial resolution has found for it. While that value waits for others, the part
   /// keeps the reference that was written in its place.
   pub(crate) fn evaluated(&self, value: ConfigValue) -> Self {

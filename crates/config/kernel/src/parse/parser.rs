@@ -474,9 +474,12 @@ impl HoconParser<'_, '_, '_> {
         | ConfigValue::Unresolved(Unresolved::Concatenation(existing, _)) => existing,
         | other => vec![ConcatPart::new(String::new(), other)],
       };
-      let is_container = |value: &ConfigValue| matches!(value, ConfigValue::List(..) | ConfigValue::Object(_));
+      let source = self.tokenizer.source(span.clone());
+      let Some(right_val) = self.join_adjacent(&mut parts, right_val, source)? else {
+        return Ok(ParsedValue::Scalar(ConfigValue::Unresolved(Unresolved::Concatenation(parts, origin))));
+      };
       // Whitespace next to a list or an object has no meaning, and the span of such a value covers its last token only.
-      let beside_container = parts.last().is_some_and(|part| is_container(part.value())) || is_container(&right_val);
+      let beside_container = parts.last().is_some_and(|part| part.value().is_container()) || right_val.is_container();
       let gap = if beside_container { "" } else { self.tokenizer.source(left.span.end..span.start) };
       parts.push(ConcatPart::new(gap.to_string(), right_val));
       return Ok(ParsedValue::Scalar(ConfigValue::Unresolved(Unresolved::Concatenation(parts, origin))));
@@ -508,11 +511,47 @@ impl HoconParser<'_, '_, '_> {
       | (ConcatDecision::MergeObjects, ParsedValue::Object(first), ParsedValue::Object(second)) => {
         Ok(ParsedValue::Object(merge_objects_iter(first, second)))
       },
-      | _ => Err(ConfigError::WrongType {
-        path: self.current_path(),
-        expected: concat_kind_name(left_kind),
-        actual: concat_kind_name(right_kind),
-      }),
+      | _ => Err(self.concat_error(left_kind, right_kind)),
+    }
+  }
+
+  /// Joins `right` with the literal list or object that ends `parts`, whatever the references before it stand for.
+  /// Gives `right` back when it is an operand of its own. Text without quotes after a list or an object fails only once
+  /// somebody reads the value.
+  fn join_adjacent(
+    &self,
+    parts: &mut [ConcatPart],
+    right: ConfigValue,
+    source: &str,
+  ) -> Result<Option<ConfigValue>, ConfigError> {
+    let is_text = |value: &ConfigValue| !is_reference(value) && !value.is_container();
+    let is_after_container =
+      parts.iter().rev().map(ConcatPart::value).find(|value| !is_text(value)).is_some_and(ConfigValue::is_container);
+    let Some(left) = parts.last_mut().map(ConcatPart::value_mut).filter(|left| !is_reference(left)) else {
+      return Ok(Some(right));
+    };
+    if is_reference(&right) {
+      return Ok(Some(right));
+    }
+    let (left_kind, right_kind) = (left.concat_kind_with(&right), right.concat_kind_with(left));
+    let is_bare_text = matches!(right, ConfigValue::String(..)) && !source.starts_with('"');
+    match ConcatDecision::decide(left_kind, right_kind) {
+      | ConcatDecision::AppendLists | ConcatDecision::MergeObjects => {
+        left.join_container(right);
+        Ok(None)
+      },
+      | ConcatDecision::Reject if !is_after_container || (left.is_container() && !is_bare_text) => {
+        Err(self.concat_error(left_kind, right_kind))
+      },
+      | ConcatDecision::Reject | ConcatDecision::JoinStrings => Ok(Some(right)),
+    }
+  }
+
+  fn concat_error(&self, left: ConcatKind, right: ConcatKind) -> ConfigError {
+    ConfigError::WrongType {
+      path: self.current_path(),
+      expected: concat_kind_name(left),
+      actual: concat_kind_name(right),
     }
   }
 
@@ -633,6 +672,10 @@ fn insert_path_value(
     cur = ParsedValue::Object(ParsedObject { entries: map, origin: origin.clone(), replaced: false });
   }
   merge_entry(entries, segs[0].clone(), cur);
+}
+
+const fn is_reference(value: &ConfigValue) -> bool {
+  matches!(value, ConfigValue::Unresolved(_))
 }
 
 fn is_unresolved_parsed(value: &ParsedValue) -> bool {
