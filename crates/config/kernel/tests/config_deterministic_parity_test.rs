@@ -55,11 +55,15 @@ impl IncludeResolver for Included {
   }
 }
 
+fn parse_included(root: &str, included: &'static str) -> Result<Config, ConfigError> {
+  let source = ConfigSource::new("root", SourceSyntax::Conf, root);
+  Config::parse_source(&source, &Included(included), IncludeOptions::default())
+}
+
 fn assert_included(rows: &[(&NamedAfterPaths, &str, &'static str, &str)]) {
   for (variables, root, included, expected) in rows {
-    let source = ConfigSource::new("root", SourceSyntax::Conf, *root);
-    let config = Config::parse_source(&source, &Included(included), IncludeOptions::default());
-    let resolved = config.and_then(|config| config.resolve_with_env(ResolveOptions::default(), *variables));
+    let resolved =
+      parse_included(root, included).and_then(|config| config.resolve_with_env(ResolveOptions::default(), *variables));
     assert_eq!(outcome(resolved), *expected, "{root} with {included}");
   }
 }
@@ -256,8 +260,24 @@ fn a_partial_resolve_joins_objects_and_lists_that_wait() {
       ("d = [${a}], d += 1, d.x = 1", r#"{"d":{"x":1}}"#),
       ("d = [${a}], d = ${?d}, d.x = 1", r#"{"d":{"x":1}}"#),
       ("d = 1, d = [${a}], d = ${?d}, d.x = 1", "unresolved"),
+      ("d = [${a}], d = ${?d}, d.x = ${w}", "unresolved"),
+      ("d = [${a}], d = ${?d}, d.x = ${?w}", r#"{"d":{}}"#),
     ],
   );
+}
+
+/// The object has replaced the list, so nothing merges with it after the first step, just as in a single one.
+#[test]
+fn a_partial_resolve_closes_an_object_above_a_list_that_waits() {
+  assert_outcomes(
+    in_two_steps,
+    &[("d = [${a}], d = ${?d}, d.x = 1, f.z = 2, f = ${?d}", r#"{"d":{"x":1},"f":{"x":1}}"#)],
+  );
+  let partial = ResolveOptions::default().with_allow_unresolved(true);
+  let closed = Config::parse_str("d = [${a}], d = ${?d}, d.x = 1").and_then(|config| config.resolve_with(partial));
+  let below = Config::parse_str("d.z = 2");
+  let merged = closed.and_then(|closed| Ok(closed.with_fallback(&below?)));
+  assert_eq!(outcome(merged.and_then(|config| config.resolve())), r#"{"d":{"x":1}}"#);
 }
 
 #[test]
@@ -324,4 +344,47 @@ fn an_included_reference_goes_on_to_the_root_when_its_object_has_replaced_a_valu
     (&VARIABLES, r#"b = 1, b = {include "f"}"#, "y = ${?c.k}, c.k = ${?u}", r#"{"b":{"c":{},"y":"CK"}}"#),
     (&VARIABLES, r#"b = 1, b = {include "f"}"#, "b = ${?b}", r#"{"b":{}}"#),
   ]);
+}
+
+/// An included reference can go on to the root without an environment as well, so the outcome is the one with an empty
+/// environment. In the first document, the hash order of the jar decides whether `p.a` exists. It does not for these
+/// names.
+#[test]
+fn an_included_reference_to_an_omitted_entry_goes_on_to_the_root_without_an_environment() {
+  for (root, included, expected) in [
+    (
+      r#"p = {include "f"}, g.c = 1"#,
+      "g.c = ${?unset}, a = ${?m}, a = ${?unset}, m = ${?g.c}",
+      r#"{"g":{"c":1},"p":{"g":{},"m":1}}"#,
+    ),
+    (r#"p = {include "f"}, p = {g.c = ${?unset}}, g.c = 1"#, "m = ${?g.c}", r#"{"g":{"c":1},"p":{"g":{},"m":1}}"#),
+  ] {
+    let without_env = parse_included(root, included).and_then(|config| config.resolve());
+    assert_eq!(outcome(without_env), expected, "{root} with {included}, without an environment");
+    assert_included(&[(&NO_VARIABLES, root, included, expected)]);
+  }
+}
+
+#[test]
+fn a_merge_stack_keeps_track_of_lost_entries_without_an_environment() {
+  let rows = [("c = ${?a.k}, a.k.k = ${?c}, a = ${?c}", r#"{"a":{"k":{}},"c":{}}"#)];
+  assert_outcomes(without_env, &rows);
+  assert_outcomes(with_empty_env, &rows);
+}
+
+/// The reference goes on to the root because its object has replaced a value. It is the same reference there, so it
+/// leaves the same value behind and reads it once.
+#[test]
+fn an_included_reference_copies_a_value_from_the_root_once() {
+  let partial = ResolveOptions::default().with_allow_unresolved(true);
+  for value in ["[${u}]", "{k = [${u}]}"] {
+    let in_place = Config::parse_str(&format!("a = 1, d = {value}, a = {{d = ${{d}}}}")).expect("the root parses");
+    let included = parse_included(&format!(r#"a = 1, d = {value}, a = {{include "f"}}"#), "d = ${d}");
+    let included = included.expect("the root and the included document parse");
+    assert_eq!(included.resolve_with(partial), in_place.resolve_with(partial), "{value}");
+  }
+  let text = "x".repeat(100);
+  let included = parse_included(&format!(r#"a = 1, d = {text}, a = {{include "f"}}"#), "d = ${?d}");
+  let limited = included.and_then(|config| config.resolve_with(ResolveOptions::default().with_max_bytes(150)));
+  assert_eq!(outcome(limited), format!(r#"{{"a":{{"d":"{text}"}},"d":"{text}"}}"#));
 }

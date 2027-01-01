@@ -50,9 +50,10 @@ impl Resolver<'_> {
     }
   }
 
-  /// Without an environment, an omission is the same for every reader.
+  /// Whether an omission found here is the same for every later reader. An included reference can still find a value at
+  /// the root, so this does not depend on an environment.
   pub(super) fn shares_omissions(&self) -> bool {
-    self.env.is_none() || self.omissions.is_shared()
+    self.omissions.is_shared()
   }
 
   /// Runs `read` while omissions are shared as `omissions` says, and goes back to the current state after it.

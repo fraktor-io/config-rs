@@ -106,12 +106,12 @@ impl Resolver<'_> {
   /// evaluated themselves, and so does a cycle.
   fn probe_layers(&mut self, layers: &[ConfigValue], path: &[String], depth: usize) -> Option<ExtractOutcome> {
     let (has_failed, required_cycle) = (self.has_failed, self.required_cycle.take());
-    let cuts = (self.cycle_cut, self.walk_cut, self.cut_links);
+    let cuts = (self.cycle_cut, self.walk_cut);
     let links = &mut LookupLinks::new(self.active_layers.len());
     let outcome = self.in_walk(|resolver| resolver.extract_from_layers(layers, path, depth, links));
     self.has_failed = has_failed;
     self.required_cycle = required_cycle;
-    (self.cycle_cut, self.walk_cut, self.cut_links) = cuts;
+    (self.cycle_cut, self.walk_cut) = cuts;
     outcome.ok()
   }
 
@@ -136,16 +136,18 @@ impl Resolver<'_> {
     links: &mut LookupLinks,
   ) -> Result<ExtractOutcome, ConfigError> {
     let (has_failed, required_cycle) = (self.has_failed, self.required_cycle.take());
-    let cuts = (self.cycle_cut, self.walk_cut, self.cut_links);
+    let cuts = (self.cycle_cut, self.walk_cut);
     let asks_for_entry = replace(&mut self.asks_for_entry, true);
+    let is_probing = replace(&mut self.is_probing, true);
     let outcome = self.in_walk(|resolver| {
       resolver
         .in_layer(&path[..depth], layers, index, |resolver| resolver.extract_path(&layers[index], path, depth, links))
     });
+    self.is_probing = is_probing;
     self.asks_for_entry = asks_for_entry;
     self.has_failed = has_failed;
     self.required_cycle = required_cycle;
-    (self.cycle_cut, self.walk_cut, self.cut_links) = cuts;
+    (self.cycle_cut, self.walk_cut) = cuts;
     outcome
   }
 
@@ -723,7 +725,6 @@ impl Resolver<'_> {
     let link = Link { visit: Visit { path: sub_path.clone(), layers_left }, rest: rest.to_vec() };
     if links.meets(&link) {
       if reference.optional {
-        self.cut_links += 1;
         return Ok(Some(ExtractOutcome::MissingInObject));
       }
       return Err(ConfigError::Cycle { chain: build_seen_cycle_chain(links.followed(), &link) });

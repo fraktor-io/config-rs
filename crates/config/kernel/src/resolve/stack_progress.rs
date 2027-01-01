@@ -8,7 +8,7 @@ use alloc::{
 
 use crate::value::{ConfigObject, ConfigPath, ConfigValue};
 
-/// What the evaluation of a merge stack has found so far. Only read with an environment.
+/// What the evaluation of a merge stack has found so far.
 pub(super) struct StackProgress {
   pub(super) field: Vec<String>,
   /// The layer that is being evaluated, and the ones below it. Empty while `lost` is.

@@ -133,7 +133,6 @@ pub(crate) fn resolve_object(
     chain: ReferenceChain::new(),
     reference_visits: ReferenceVisits::new(),
     cycle_cut: CycleCut::new(),
-    cut_links: 0,
     followed: Vec::new(),
     has_failed: false,
     required_cycle: None,
@@ -169,7 +168,7 @@ struct Resolver<'a> {
   /// Grows whenever a variable may have become visible.
   exposures: u64,
   active_layers: Vec<ActiveLayer>,
-  /// The merge stacks that are being evaluated, the outermost first. Only filled with an environment.
+  /// The merge stacks that are being evaluated, the outermost first.
   stacks: Vec<StackProgress>,
   /// The fields with an object that has replaced a value which only a reference has.
   replacing: BTreeSet<Vec<String>>,
@@ -196,8 +195,6 @@ struct Resolver<'a> {
   /// The fields that an optional reference read as omitted while they were being evaluated. A field above one of
   /// them which is omitted for this reason is evaluated again later.
   cycle_cut: CycleCut,
-  /// How many links were read as missing because they were being followed already.
-  cut_links: u64,
   /// The origins of the references on the way to the value being read, the outermost first.
   followed: Vec<Origin>,
   /// Whether a required reference to an object that is being resolved has failed ([`BackReference::Fails`]).
@@ -642,7 +639,7 @@ impl Resolver<'_> {
           if reference.place() == LookupPlace::IncludeSite {
             if let Some(slot) = self.exposed_value(reference)? {
               self.cut(target_id);
-              return self.finish_copy(slot, CopiedReading::of_reference(optional), reference);
+              return Ok(slot);
             }
           }
           return Err(self.close_required_cycle(target_id, reference));
@@ -861,10 +858,11 @@ impl Resolver<'_> {
   }
 
   fn finish_substitution(&mut self, slot: ResolvedSlot, reference: Reference<'_>) -> Result<ResolvedSlot, ConfigError> {
-    let slot = match slot {
-      | ResolvedSlot::Omitted => self.exposed_value(reference)?.unwrap_or(slot),
-      | ResolvedSlot::Value(_) => slot,
-    };
+    if matches!(slot, ResolvedSlot::Omitted) {
+      if let Some(exposed) = self.exposed_value(reference)? {
+        return Ok(exposed);
+      }
+    }
     self.finish_copy(slot, CopiedReading::of_reference(reference.optional), reference)
   }
 
@@ -878,7 +876,10 @@ impl Resolver<'_> {
       let from_root = reference.path_from_root()?;
       return self.eval_substitution(Reference { from_root: Some(&from_root), ..reference }).map(Some);
     }
-    Ok(self.read_env(reference, None)?.map(ResolvedSlot::Value))
+    let Some(value) = self.read_env(reference, None)? else {
+      return Ok(None);
+    };
+    self.finish_copy(ResolvedSlot::Value(value), CopiedReading::of_reference(reference.optional), reference).map(Some)
   }
 
   /// Hands on the value of the field that `reference` names. A copy that is left behind remembers its `reading`.
@@ -1048,9 +1049,6 @@ impl Resolver<'_> {
     layers: &[ConfigValue],
     origin: &Origin,
   ) -> Result<ResolvedSlot, ConfigError> {
-    if self.env.is_none() {
-      return self.eval_layers(current_path, layers, origin);
-    }
     let budget = self.budget;
     self.stacks.push(StackProgress::new(current_path.segments(), self.followed.len()));
     let result = self.eval_layers(current_path, layers, origin);
@@ -1111,8 +1109,10 @@ impl Resolver<'_> {
       self.know_layer(current_path, layers, index, &value);
       self.leave_stack_layer(&visible, &value);
       let has_at_most_a_list_below = matches!(layers[index + 1..], [] | [ConfigValue::List(..)]);
-      if has_at_most_a_list_below && matches!(winner, Some(ConfigValue::Object(_))) && value.is_list_copy() {
-        break;
+      if let Some(top @ ConfigValue::Object(_)) = &winner {
+        if has_at_most_a_list_below && top.is_resolved() && value.is_list_copy() {
+          return Ok(ResolvedSlot::Value(top.with_ignores_fallbacks()));
+        }
       }
       if matches!(value, ConfigValue::Unresolved(_)) {
         let mut kept: Vec<ConfigValue> = winner.into_iter().collect();
