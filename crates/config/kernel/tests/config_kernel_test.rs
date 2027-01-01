@@ -673,7 +673,7 @@ fn hocon_entries_flattens_leaves_quotes_paths_and_excludes_nulls() {
   assert_eq!(keys, vec!["\"\".leaf", "a.x", "\"b.c\".\"has space\"", "list"]);
   for (path, val) in &entries {
     assert_eq!(cfg.has_path(path), Ok(true), "has_path({path})");
-    assert_eq!(cfg.get_value(path), Ok((*val).clone()), "get_value({path})");
+    assert_eq!(cfg.get_value(path), Ok(val.clone().into_owned()), "get_value({path})");
   }
   assert!(cfg.get_object("a.empty").expect("empty obj").is_empty());
   assert!(Config::parse_str("a = {}").expect("only empty object").entries().is_empty());
@@ -689,7 +689,7 @@ fn hocon_deep_entries_round_trip_past_path_expr_max_depth() {
     let (path, val) = &entries[0];
     assert_eq!(path.split('.').count(), nested_objects + 1);
     assert_eq!(cfg.has_path(path), Ok(true));
-    assert_eq!(cfg.get_value(path), Ok((*val).clone()));
+    assert_eq!(cfg.get_value(path), Ok(val.clone().into_owned()));
     assert_eq!(cfg.get_int(path), Ok(expected));
   }
 
@@ -717,7 +717,7 @@ fn hocon_deep_entries_round_trip_past_path_expr_max_depth() {
   assert_eq!(entries.len(), 1);
   let (deep_path, deep_val) = &entries[0];
   assert_eq!(manual.has_path(deep_path), Ok(true));
-  assert_eq!(manual.get_value(deep_path), Ok((*deep_val).clone()));
+  assert_eq!(manual.get_value(deep_path), Ok(deep_val.clone().into_owned()));
   assert_eq!(manual.get_int(deep_path), Ok(99));
   assert!(matches!(
     manual.get_int(&format!("{deep_path}.extra")),

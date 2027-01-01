@@ -202,30 +202,35 @@ impl Config {
   /// Nested objects (including empty objects) are traversed recursively rather than emitted as
   /// leaf entries, so each returned key is a rendered path expression (quoted where required) that
   /// resolves back via [`Self::get_value`] and [`Self::has_path`] at any tree depth.
-  pub fn entries(&self) -> Vec<(String, &ConfigValue)> {
+  ///
+  /// Before the resolve, this lists the fields of every object that [`Self::get_object`] can read. In
+  /// `p = 1, p.c = ${?u}`, these are the fields of `p`, whose object replaces the 1 whatever `u` is. What a reference may
+  /// still replace or extend is one entry with an unresolved value, and the getters fail with
+  /// [`ConfigError::NotResolved`] for its path. The value is owned when several layers of the object define the field
+  /// together. Otherwise it is borrowed.
+  ///
+  /// This is an intended difference from `entrySet` of Lightbend config 1.4.9, which fails for the whole configuration
+  /// when a merge that waits for the resolve has an object on top.
+  pub fn entries(&self) -> Vec<(String, Cow<'_, ConfigValue>)> {
     let mut out = Vec::new();
     let mut prefix: Vec<String> = Vec::new();
-    let mut stack = vec![self.root.entries().iter()];
-    while let Some(iter) = stack.last_mut() {
-      let Some((key, value)) = iter.next() else {
+    let mut stack = vec![layered_fields([&self.root]).into_iter()];
+    while let Some(fields) = stack.last_mut() {
+      let Some((key, definitions)) = fields.next() else {
         let _ = stack.pop();
         let _ = prefix.pop();
         continue;
       };
-      match value {
-        | ConfigValue::Null(_) => {},
-        | ConfigValue::Object(child) => {
-          if !child.is_empty() {
-            prefix.push(key.clone());
-            stack.push(child.entries().iter());
-          }
+      prefix.push(key.clone());
+      match fields_or_leaf(&definitions) {
+        | Some(FieldsOrLeaf::Fields(fields)) => {
+          stack.push(fields.into_iter());
+          continue;
         },
-        | _ => {
-          prefix.push(key.clone());
-          out.push((render_path_segments(&prefix), value));
-          let _ = prefix.pop();
-        },
+        | Some(FieldsOrLeaf::Leaf(value)) => out.push((render_path_segments(&prefix), value)),
+        | None => {},
       }
+      let _ = prefix.pop();
     }
     out
   }
@@ -667,6 +672,48 @@ fn merged_object(layers: &[&ConfigValue], kind: ValueKind) -> Option<ConfigValue
   }
   let merged = merged?;
   Some(ConfigValue::Object(if kind == ValueKind::ClosedObject { merged.with_ignores_fallbacks() } else { merged }))
+}
+
+/// The fields of an object, each with what the layers of the object have for it, winner first.
+type LayeredFields<'a> = BTreeMap<&'a String, Vec<&'a ConfigValue>>;
+
+/// What [`Config::entries`] finds at a path.
+enum FieldsOrLeaf<'a> {
+  Fields(LayeredFields<'a>),
+  Leaf(Cow<'a, ConfigValue>),
+}
+
+fn layered_fields<'a>(layers: impl IntoIterator<Item = &'a ConfigObject>) -> LayeredFields<'a> {
+  let mut fields = LayeredFields::new();
+  for (key, value) in layers.into_iter().flat_map(ConfigObject::entries) {
+    fields.entry(key).or_default().push(value);
+  }
+  fields
+}
+
+/// Reads the field that the layers of an object define as `definitions`, winner first. It has fields of its own exactly
+/// when [`merged_object`] gives it a value, and nothing when it is `null`.
+fn fields_or_leaf<'a>(definitions: &[&'a ConfigValue]) -> Option<FieldsOrLeaf<'a>> {
+  let (layers, _) = visible_layers(definitions.iter().copied());
+  let objects: Vec<&ConfigObject> = layers
+    .iter()
+    .filter_map(|layer| match layer {
+      | ConfigValue::Object(object) => Some(object),
+      | _ => None,
+    })
+    .collect();
+  if objects.len() == layers.len() {
+    return Some(FieldsOrLeaf::Fields(layered_fields(objects)));
+  }
+  let value = match layers.as_slice() {
+    | [ConfigValue::Null(_), ..] => return None,
+    | [only] if only.value_kind() != ValueKind::Unresolved => Cow::Borrowed(*only),
+    | _ => {
+      let (top, below) = definitions.split_first()?;
+      below.iter().fold(Cow::Borrowed(*top), |merged, value| Cow::Owned(merged.with_fallback(value)))
+    },
+  };
+  Some(FieldsOrLeaf::Leaf(value))
 }
 
 /// Keeps the values that [`MergeDecision`] lets take part in the merge, winner first, and tells the kind of the result.
