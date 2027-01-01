@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/fraktor-io/config-rs/main/docs/assets/logo.png" alt="config-rs logo" width="180" />
+</p>
+
 # config-rs
 
 [HOCON](https://github.com/lightbend/config/blob/v1.4.9/HOCON.md) and JSON configuration for Rust. The behavior follows Lightbend `config` v1.4.9.

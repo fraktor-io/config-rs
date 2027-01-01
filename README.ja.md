@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/fraktor-io/config-rs/main/docs/assets/logo.png" alt="config-rs logo" width="180" />
+</p>
+
 # config-rs
 
 Rust 向けの [HOCON](https://github.com/lightbend/config/blob/v1.4.9/HOCON.md) と JSON の設定ライブラリです。動作は Lightbend `config` v1.4.9 に準拠しています。
