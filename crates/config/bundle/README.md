@@ -7,8 +7,8 @@ reference configuration of its modules.
 
 ```toml
 [dependencies]
-fraktor-config = "0.3"
-fraktor-config-kernel = "0.3"
+fraktor-config = "0.4"
+fraktor-config-kernel = "0.4"
 ```
 
 ```rust
