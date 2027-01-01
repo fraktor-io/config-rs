@@ -7,6 +7,9 @@ current_behavior: >-
   text first, as in `x = -${?w}`, it reports a wrong type. `HOCON.md` of the same version says that arrays and objects
   are invalid in a string value concatenation. In fraktor, both orders fail with `ConfigError::WrongType`, so no text of
   the document is lost. `crates/config/kernel/tests/config_layered_omission_test.rs` records the four forms.
+  A list or an object that is written in place behaves the same way. The jar gives `[1]` for `a = [1] t` and `{k = 1}` for
+  `a = {k = 1} t`, and in fraktor both fail. It drops text between two lists as well, so `a = [1] t [2]` is `[1,2]` there
+  (#10).
 issue: '#3'
 resolution_plan: >-
   Keep. The behavior follows the written specification, and the published jar contradicts it for one order only.

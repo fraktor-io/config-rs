@@ -198,6 +198,30 @@ impl ConfigValue {
     }
   }
 
+  pub(crate) const fn is_container(&self) -> bool {
+    matches!(self, Self::List(..) | Self::Object(_))
+  }
+
+  /// Whether this is a list with entries that wait for a later pass, which another field or a lower layer holds as well.
+  pub(crate) fn is_list_copy(&self) -> bool {
+    match self {
+      | Self::Unresolved(Unresolved::Copied { value, .. }) => value.merge_layers().iter().all(Self::is_list_or_copy),
+      | Self::Unresolved(Unresolved::Concatenation(parts, _)) => {
+        parts.iter().all(|part| part.value().is_list_or_copy())
+      },
+      | _ => false,
+    }
+  }
+
+  fn is_list_or_copy(&self) -> bool {
+    matches!(self, Self::List(..)) || self.is_list_copy()
+  }
+
+  /// Whether `MergeDecision` keeps this value unchanged over `below`.
+  pub(crate) fn hides(&self, below: &Self) -> bool {
+    MergeDecision::decide(self.value_kind(), below.value_kind()) == MergeDecision::KeepWinner
+  }
+
   pub(crate) fn value_kind(&self) -> ValueKind {
     match self {
       | Self::Null(_)
@@ -247,6 +271,24 @@ impl ConfigValue {
       },
       | Self::Object(_) => ConcatKind::Object,
       | _ => ConcatKind::Simple,
+    }
+  }
+
+  /// Appends or merges the list or object `right`, which follows this one in a concatenation. `ConcatDecision` has
+  /// rejected kinds that do not join.
+  pub(crate) fn join_container(&mut self, right: Self) {
+    match (self, right) {
+      | (Self::List(items, _), Self::List(more, _)) => items.extend(more),
+      | (Self::List(items, _), Self::Object(more)) => items.extend(more.indexed_entries()),
+      | (left @ Self::Object(_), Self::List(more, _)) => {
+        if let Self::Object(first) = &*left {
+          let mut items = first.indexed_entries();
+          items.extend(more);
+          *left = Self::List(items, first.origin().clone());
+        }
+      },
+      | (Self::Object(first), Self::Object(second)) => *first = second.with_fallback(first),
+      | _ => {},
     }
   }
 
@@ -316,6 +358,11 @@ impl ConfigValue {
   pub(crate) fn named_field(&self, path: &[String]) -> NamedField {
     match self {
       | Self::Unresolved(Unresolved::Copied { field, .. }) if field.segments() == path => NamedField::Itself,
+      | Self::Unresolved(Unresolved::Substitution { path: target, .. })
+        if target.len() < path.len() && path.starts_with(target.segments()) =>
+      {
+        NamedField::Nothing
+      },
       | Self::Unresolved(Unresolved::Substitution { .. } | Unresolved::Copied { .. }) => NamedField::Another,
       | _ => NamedField::Nothing,
     }

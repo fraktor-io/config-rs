@@ -92,7 +92,10 @@ impl Resolver<'_> {
   pub(super) fn entry_below(&mut self, place: usize, field: &[String]) -> Vec<ConfigValue> {
     let layer = &self.active_layers[place];
     let (depth, below) = (layer.field.len(), layer.below.clone());
-    match self.probe_layers(&below, field, depth) {
+    let is_probing = replace(&mut self.is_probing, true);
+    let outcome = self.probe_layers(&below, field, depth);
+    self.is_probing = is_probing;
+    match outcome {
       | Some(ExtractOutcome::Found(ConfigValue::Unresolved(Unresolved::DelayedMerge(layers, _)), _)) => layers,
       | Some(ExtractOutcome::Found(only, _)) => vec![only],
       | _ => Vec::new(),
@@ -103,12 +106,12 @@ impl Resolver<'_> {
   /// evaluated themselves, and so does a cycle.
   fn probe_layers(&mut self, layers: &[ConfigValue], path: &[String], depth: usize) -> Option<ExtractOutcome> {
     let (has_failed, required_cycle) = (self.has_failed, self.required_cycle.take());
-    let cuts = (self.cycle_cut, self.walk_cut, self.cut_links);
+    let cuts = (self.cycle_cut, self.walk_cut);
     let links = &mut LookupLinks::new(self.active_layers.len());
     let outcome = self.in_walk(|resolver| resolver.extract_from_layers(layers, path, depth, links));
     self.has_failed = has_failed;
     self.required_cycle = required_cycle;
-    (self.cycle_cut, self.walk_cut, self.cut_links) = cuts;
+    (self.cycle_cut, self.walk_cut) = cuts;
     outcome.ok()
   }
 
@@ -133,16 +136,18 @@ impl Resolver<'_> {
     links: &mut LookupLinks,
   ) -> Result<ExtractOutcome, ConfigError> {
     let (has_failed, required_cycle) = (self.has_failed, self.required_cycle.take());
-    let cuts = (self.cycle_cut, self.walk_cut, self.cut_links);
+    let cuts = (self.cycle_cut, self.walk_cut);
     let asks_for_entry = replace(&mut self.asks_for_entry, true);
+    let is_probing = replace(&mut self.is_probing, true);
     let outcome = self.in_walk(|resolver| {
       resolver
         .in_layer(&path[..depth], layers, index, |resolver| resolver.extract_path(&layers[index], path, depth, links))
     });
+    self.is_probing = is_probing;
     self.asks_for_entry = asks_for_entry;
     self.has_failed = has_failed;
     self.required_cycle = required_cycle;
-    (self.cycle_cut, self.walk_cut, self.cut_links) = cuts;
+    (self.cycle_cut, self.walk_cut) = cuts;
     outcome
   }
 
@@ -229,8 +234,12 @@ impl Resolver<'_> {
     let field = self.active_layers[place].field.clone();
     let mut layers = self.active_layers[place].below.clone();
     let scope = self.active_layers[place].scope;
+    let walk = self.walks.last().copied().filter(|walk| walk.owns(place));
     for outer in (0..place).rev() {
       let around = &self.active_layers[outer];
+      if around.field == field && walk.is_some_and(|walk| !walk.owns(outer)) {
+        continue;
+      }
       match scope.around(outer, field.starts_with(&around.field), around.looks_back, !layers.is_empty()) {
         | AroundLayer::Skipped => continue,
         | AroundLayer::Ends => break,
@@ -250,12 +259,16 @@ impl Resolver<'_> {
   pub(super) fn lookup(&mut self, reference: Reference<'_>, links: &mut LookupLinks) -> Result<Lookup, ConfigError> {
     let path = reference.target();
     let back = self.visibility(path.segments(), self.chain.start()).looks_back_from();
-    let cut_links = self.cut_links;
     let tree_value = match self.lookup_raw(path, links)? {
       | ExtractOutcome::Found(ConfigValue::Object(object), _) => Some(ConfigValue::Object(object.after_lookup())),
       | ExtractOutcome::Found(value, _) => Some(value),
       | ExtractOutcome::MissingInObject | ExtractOutcome::HiddenByNonObject | ExtractOutcome::HiddenByObject => None,
       | ExtractOutcome::Unresolvable => return Ok(Lookup::Unresolvable),
+      | ExtractOutcome::ClosesCycle
+        if reference.place() == LookupPlace::IncludeSite && self.active_reference_around(path.segments()).is_none() =>
+      {
+        return Ok(Lookup::NotAtInclude)
+      },
       | ExtractOutcome::ClosesCycle => return Ok(Lookup::ClosesCycle),
       | ExtractOutcome::LeadsBack(place, below) => {
         return Ok(Lookup::LeadsBack { place, entry: below.map(|held| held.others) })
@@ -263,7 +276,8 @@ impl Resolver<'_> {
     };
     let evaluated = back.and_then(|place| self.visit_of_layer(place));
     self.cycle_cut.look_back(evaluated, tree_value.is_some());
-    let closes_cycle = self.cut_links != cut_links || back.is_some_and(|place| self.is_reached_by_look_back(place));
+    let closes_cycle = self.active_reference_around(path.segments()).is_some()
+      || back.is_some_and(|place| self.is_reached_by_look_back(place));
     let from_env = match reference.place().after(tree_value.is_some(), closes_cycle) {
       | LookupStep::Root => return Ok(Lookup::NotAtInclude),
       | LookupStep::Missing => return Ok(Lookup::Missing),
@@ -287,6 +301,9 @@ impl Resolver<'_> {
       return Ok(ExtractOutcome::MissingInObject);
     }
     if let Some(place) = visibility.looks_back_from() {
+      if self.only_definitions.iter().any(|(field, depth)| field == target && place < *depth) {
+        return Ok(ExtractOutcome::MissingInObject);
+      }
       if self.walks.first().is_some_and(|walk| walk.owns(place)) {
         self.walk_cut.cut(place);
       }
@@ -457,10 +474,11 @@ impl Resolver<'_> {
         self.extract_from_layers(layers, path, depth, links)
       },
       | ConfigValue::Unresolved(Unresolved::Concatenation(parts, _)) => {
+        let whole = self.whole_value(&path[..depth], &path[depth..], value)?;
         if parts.iter().any(|p| !matches!(p.value(), ConfigValue::Object(_) | ConfigValue::Unresolved(_))) {
           return Ok(ExtractOutcome::HiddenByNonObject);
         }
-        match self.whole_value(&path[..depth], value)? {
+        match whole {
           | WholeValue::Has(whole) => return self.extract_path(&whole, path, depth, links),
           | WholeValue::HasNone => return Ok(ExtractOutcome::MissingInObject),
           | WholeValue::IsActive => return Ok(ExtractOutcome::ClosesCycle),
@@ -540,13 +558,20 @@ impl Resolver<'_> {
         ),
       });
     }
+    let is_active_list_below_object = |index: usize| {
+      matches!(layers[index], ConfigValue::List(..))
+        && layers[..index].iter().any(|above| matches!(above, ConfigValue::Object(_)))
+        && self.is_active_layer(&path[..depth], layers.len() - index)
+    };
+    let end =
+      (0..layers.len()).find(|&index| is_active_list_below_object(index)).map_or(layers.len(), |index| index + 1);
     let lower_entries = |index: usize| written_entries(&layers[index + 1..], &path[depth..]).collect();
     let has_lower_entry = |resolver: &mut Self, index: usize, links: &mut LookupLinks| {
       resolver.has_entry_in_layers(&layers[index + 1..], path, depth, links)
     };
     self.merge_extracted(
       Some(self.active_layers.len()),
-      layers.iter(),
+      layers[..end].iter(),
       links,
       lower_entries,
       has_lower_entry,
@@ -571,9 +596,13 @@ impl Resolver<'_> {
     let mut found: Option<ConfigValue> = None;
     let mut read_to_end = Vec::new();
     let mut reading = WholeReading::new();
-    for (index, layer) in layers.enumerate() {
+    let mut layers = layers.enumerate();
+    while let Some((index, layer)) = layers.next() {
       let is_whole = stack.is_some() && matches!(layer, ConfigValue::Unresolved(Unresolved::Concatenation(..)));
       if !reading.reads(is_whole) {
+        if self.ends_stack(layer, |resolver| extract(resolver, index, layer, links))? {
+          break;
+        }
         continue;
       }
       let outcome = match extract(self, index, layer, links)? {
@@ -607,6 +636,13 @@ impl Resolver<'_> {
         },
         | ExtractOutcome::MissingInObject => {},
         | hidden @ (ExtractOutcome::HiddenByNonObject | ExtractOutcome::HiddenByObject) => {
+          if matches!(layer, ConfigValue::List(..)) {
+            for (index, layer) in layers.filter(|(_, layer)| !is_waiting_list(layer)) {
+              if self.ends_stack(layer, |resolver| extract(resolver, index, layer, links))? {
+                break;
+              }
+            }
+          }
           return Ok(match found {
             | Some(ConfigValue::Object(top)) => {
               ExtractOutcome::Found(ConfigValue::Object(top.hidden_from_lookup()), read_to_end)
@@ -636,6 +672,19 @@ impl Resolver<'_> {
       return Ok(ExtractOutcome::ClosesCycle);
     }
     Ok(found.map_or(ExtractOutcome::MissingInObject, |value| ExtractOutcome::Found(value, read_to_end)))
+  }
+
+  /// Whether `layer`, which stands below the value that a path has found, hides the layers below it. A path that leads
+  /// through a merge stack resolves the references in all of its layers, so a failure of `extract` counts here as well.
+  fn ends_stack(
+    &mut self,
+    layer: &ConfigValue,
+    extract: impl FnOnce(&mut Self) -> Result<ExtractOutcome, ConfigError>,
+  ) -> Result<bool, ConfigError> {
+    if layer.is_resolved() && hides_lower_layers(layer) {
+      return Ok(true);
+    }
+    Ok(matches!(extract(self)?, ExtractOutcome::HiddenByNonObject | ExtractOutcome::HiddenByObject))
   }
 
   /// Follows `rest` in the value that the substitution `reference` stands for, at one place after the other.
@@ -676,7 +725,6 @@ impl Resolver<'_> {
     let link = Link { visit: Visit { path: sub_path.clone(), layers_left }, rest: rest.to_vec() };
     if links.meets(&link) {
       if reference.optional {
-        self.cut_links += 1;
         return Ok(Some(ExtractOutcome::MissingInObject));
       }
       return Err(ConfigError::Cycle { chain: build_seen_cycle_chain(links.followed(), &link) });
@@ -870,6 +918,11 @@ impl Resolver<'_> {
           let is_hidden = self.is_known_as_non_object(sub_path);
           return Ok(Some(if is_hidden { ExtractOutcome::HiddenByNonObject } else { ExtractOutcome::MissingInObject }));
         }
+        let entry = self.visibility(&path, self.chain.start()).looks_back_from();
+        if let Some(place) = entry.filter(|&place| !rest.is_empty() && self.active_layers[place].field == path) {
+          let below = self.layers_below(place, links)?;
+          return self.extract_from_layers(&below, &path, path.len(), links).map(Some);
+        }
         let found = self.extract_path(&raw_sub, &path, sub_path.len(), links)?;
         let place = self.visibility(sub_path.segments(), self.chain.start()).looks_back_from();
         let own = place.filter(|&place| !rest.is_empty() && self.active_layers[place].field == sub_path.segments());
@@ -941,7 +994,7 @@ fn entry_probe(layer: &ConfigValue, rest: &[String]) -> EntryProbe {
       | _ => return EntryProbe::HiddenByNonObject,
     }
   }
-  if is_last || hides_lower_layers(value) {
+  if is_last || (hides_lower_layers(value) && !is_waiting_list(value)) {
     EntryProbe::DefinedLast
   } else {
     EntryProbe::Defined
@@ -951,6 +1004,11 @@ fn entry_probe(layer: &ConfigValue, rest: &[String]) -> EntryProbe {
 /// Whether a merge ends with `value`, so that no layer below it counts.
 fn hides_lower_layers(value: &ConfigValue) -> bool {
   !matches!(value.value_kind(), ValueKind::Object | ValueKind::Unresolved)
+}
+
+/// Whether `value` is a list with a reference.
+fn is_waiting_list(value: &ConfigValue) -> bool {
+  matches!(value, ConfigValue::List(..)) && !value.is_resolved()
 }
 
 /// Whether `entry` has a value only as a whole.

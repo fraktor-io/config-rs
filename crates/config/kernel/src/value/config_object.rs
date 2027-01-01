@@ -54,12 +54,6 @@ impl ConfigObject {
     Self { fallback_rule: self.fallback_rule.end_lookup(), ..self }
   }
 
-  /// Whether this object, or one inside it, has replaced a value of another kind.
-  pub(crate) fn has_replaced_a_value(&self) -> bool {
-    self.value_kind() == ValueKind::ClosedObject
-      || self.entries.values().any(|value| matches!(value, ConfigValue::Object(child) if child.has_replaced_a_value()))
-  }
-
   pub(crate) fn with_ignores_fallbacks(&self) -> Self {
     Self { fallback_rule: FallbackRule::Ignore, ..self.clone() }
   }
@@ -99,9 +93,19 @@ impl ConfigObject {
     self.with_entries(visible.collect())
   }
 
+  /// Whether every entry of `below` has an entry of this object above it that hides it.
+  pub(crate) fn hides_entries_of(&self, below: &Self) -> bool {
+    below.entries.iter().all(|(key, value)| self.get(key).is_some_and(|above| above.hides(value)))
+  }
+
   /// Returns the attached source [`Origin`].
   pub fn origin(&self) -> &Origin {
     &self.origin
+  }
+
+  /// The elements of the list that this object stands for next to a list.
+  pub(crate) fn indexed_entries(&self) -> Vec<ConfigValue> {
+    indexed_values(self.entries.iter().map(|(key, value)| (key.as_str(), value.clone())))
   }
 
   /// Returns the ordered map of direct keys to values.

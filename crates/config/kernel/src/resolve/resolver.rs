@@ -14,7 +14,10 @@ use alloc::{
   vec::Vec,
 };
 
-use core::mem::replace;
+use core::{
+  mem::{replace, take},
+  slice::from_ref,
+};
 
 use fraktor_config_domain::{
   concat::{ConcatDecision, ConcatKind},
@@ -38,7 +41,7 @@ use crate::{
     active_layer::ActiveLayer, remembered::Remembered, resolved_slot::ResolvedSlot, stack_progress::StackProgress,
     ResolveOptions,
   },
-  value::{indexed_values, ConcatPart, ConfigObject, ConfigPath, ConfigValue, Origin, Unresolved},
+  value::{ConcatPart, ConfigObject, ConfigPath, ConfigValue, Origin, Unresolved},
 };
 
 /// A path together with the layers that are left to a reference to it, which looks back when they are not `None`. The
@@ -109,6 +112,8 @@ pub(crate) fn resolve_object(
     id_paths: Vec::new(),
     memo: BTreeMap::new(),
     whole_values: BTreeMap::new(),
+    only_definitions: Vec::new(),
+    hidden_entries: Vec::new(),
     gone: BTreeSet::new(),
     settled: BTreeMap::new(),
     omissions: OmissionMemory::Shared,
@@ -128,7 +133,6 @@ pub(crate) fn resolve_object(
     chain: ReferenceChain::new(),
     reference_visits: ReferenceVisits::new(),
     cycle_cut: CycleCut::new(),
-    cut_links: 0,
     followed: Vec::new(),
     has_failed: false,
     required_cycle: None,
@@ -148,7 +152,12 @@ struct Resolver<'a> {
   memo: BTreeMap<ConfigPath, Remembered>,
   /// The concatenations that a path has led through, by their visit.
   whole_values: BTreeMap<u32, (ConfigValue, WholeValue)>,
-  /// The nested fields without a value that the object around them has lost. Only filled with an environment.
+  /// The fields that a path has found with one definition, and the number of active layers there. That definition does
+  /// not stand below those layers once more.
+  only_definitions: Vec<(ConfigPath, usize)>,
+  /// The entries that are being evaluated although another value hides them. What they have is not part of the field.
+  hidden_entries: Vec<ConfigPath>,
+  /// The nested fields without a value that the object around them has lost.
   gone: BTreeSet<ConfigPath>,
   /// Whether the first reader of a path that shares its omissions found the field gone.
   settled: BTreeMap<ConfigPath, bool>,
@@ -159,7 +168,7 @@ struct Resolver<'a> {
   /// Grows whenever a variable may have become visible.
   exposures: u64,
   active_layers: Vec<ActiveLayer>,
-  /// The merge stacks that are being evaluated, the outermost first. Only filled with an environment.
+  /// The merge stacks that are being evaluated, the outermost first.
   stacks: Vec<StackProgress>,
   /// The fields with an object that has replaced a value which only a reference has.
   replacing: BTreeSet<Vec<String>>,
@@ -186,8 +195,6 @@ struct Resolver<'a> {
   /// The fields that an optional reference read as omitted while they were being evaluated. A field above one of
   /// them which is omitted for this reason is evaluated again later.
   cycle_cut: CycleCut,
-  /// How many links were read as missing because they were being followed already.
-  cut_links: u64,
   /// The origins of the references on the way to the value being read, the outermost first.
   followed: Vec<Origin>,
   /// Whether a required reference to an object that is being resolved has failed ([`BackReference::Fails`]).
@@ -239,7 +246,7 @@ impl Resolver<'_> {
       let _ = prefix.pop();
       if let ResolvedSlot::Value(resolved) = slot {
         let _ = out.insert(key.clone(), resolved);
-      } else if use_memo && self.env.is_some() && self.memo.contains_key(&path) {
+      } else if use_memo && self.memo.contains_key(&path) {
         omitted.push(path);
       }
     }
@@ -281,7 +288,7 @@ impl Resolver<'_> {
       if !self.reference_visits.closes_cycle(place) {
         return self.eval_entry(path, value, false, false);
       }
-      return self.reenter_field(path, node_id, value.origin());
+      return self.reenter_field(path, node_id, value);
     }
     if let Some(visit) = self.visit_below_layers(path).filter(|_| value.merge_layers().len() == 1) {
       return Err(ConfigError::Cycle { chain: self.build_cycle_chain(visit) });
@@ -308,10 +315,18 @@ impl Resolver<'_> {
   /// Reads the field at `path`, visited as `node_id`, once more while it is evaluated. The object around it that a
   /// reference reads leads there, and the lower layers of the field answer. When that object stands above a value which
   /// hides the rest of an object around it, an entry without a value closes the cycle.
-  fn reenter_field(&mut self, path: &ConfigPath, node_id: u32, origin: &Origin) -> Result<ResolvedSlot, ConfigError> {
+  fn reenter_field(
+    &mut self,
+    path: &ConfigPath,
+    node_id: u32,
+    value: &ConfigValue,
+  ) -> Result<ResolvedSlot, ConfigError> {
+    if self.is_reentered_from_inside(path.segments()) {
+      return self.eval_value(path, value, false);
+    }
     if let Some(place) = self.reentered_layer(path.segments()) {
       let below = self.layers_below(place, &mut LookupLinks::new(self.active_layers.len()))?;
-      let slot = self.eval_delayed_merge(path, &below, origin)?;
+      let slot = self.eval_delayed_merge(path, &below, value.origin())?;
       let closes_cycle = matches!(slot, ResolvedSlot::Omitted)
         && (self.active_layers[place].stack_height == 1
           || self.is_reached_by_look_back(place)
@@ -321,6 +336,15 @@ impl Resolver<'_> {
       }
     }
     Err(ConfigError::Cycle { chain: self.build_cycle_chain(node_id) })
+  }
+
+  /// Whether the reader stands in an entry of `field`, in a layer that is an object or a list. Such a layer does not look
+  /// back, so the field has the same value there as everywhere else, and it is the entry that looks back.
+  fn is_reentered_from_inside(&self, field: &[String]) -> bool {
+    let mut visits = self.visit_stack.as_slice().iter().map(|&id| self.id_paths[id as usize].segments());
+    let layer = self.active_layers.iter().rfind(|layer| layer.field == field);
+    visits.any(|visit| visit.len() > field.len() && visit.starts_with(field))
+      && layer.is_none_or(|layer| !layer.looks_back)
   }
 
   /// Whether the field that was entered last stands above a value which hides the rest of an object around it.
@@ -443,8 +467,7 @@ impl Resolver<'_> {
     let around = replace(&mut self.carriers, carriers);
     self.entered.push(EnteredObject { path: prefix.clone(), carriers });
     let resolved = self.with_omissions(self.omissions.enter_container(), |resolver| {
-      resolver
-        .in_chain(resolver.chain.enter_object(depth), |resolver| resolver.resolve_entries(obj, &mut prefix, use_memo))
+      resolver.in_chain(resolver.chain.enter_list(), |resolver| resolver.resolve_entries(obj, &mut prefix, use_memo))
     });
     let _ = self.entered.pop();
     self.carriers = around;
@@ -613,6 +636,12 @@ impl Resolver<'_> {
             self.cut(target_id);
             return self.finish_substitution(ResolvedSlot::Omitted, reference);
           }
+          if reference.place() == LookupPlace::IncludeSite {
+            if let Some(slot) = self.exposed_value(reference)? {
+              self.cut(target_id);
+              return Ok(slot);
+            }
+          }
           return Err(self.close_required_cycle(target_id, reference));
         },
         | Err(VisitError::DepthExceeded) => {
@@ -648,7 +677,7 @@ impl Resolver<'_> {
             }) =>
         {
           if let Some(failure) = self.required_cycle.take() {
-            return Err(failure);
+            return self.stay_unresolved(reference).ok_or(failure);
           }
           self.finish_substitution(ResolvedSlot::Omitted, reference)
         },
@@ -665,7 +694,7 @@ impl Resolver<'_> {
       },
       | Err(ConfigError::Cycle { chain }) if optional && self.is_omitted_in(&chain) => {
         if let Some(failure) = self.required_cycle.take() {
-          return Err(failure);
+          return self.stay_unresolved(reference).ok_or(failure);
         }
         self.finish_substitution(ResolvedSlot::Omitted, reference)
       },
@@ -704,7 +733,7 @@ impl Resolver<'_> {
   /// object reads its final value. There is none when the innermost of these fields still looks back.
   fn visit_around(&self, path: &[String]) -> Option<usize> {
     let looks_back = |path: &[String]| self.visibility(path, self.chain.start()).looks_back_from().is_some();
-    if looks_back(path) {
+    if looks_back(path) || self.hidden_entries.iter().any(|entry| entry.segments() == path) {
       return None;
     }
     let visits = self.visit_stack.as_slice().iter().map(|&id| self.id_paths[id as usize].segments());
@@ -815,11 +844,7 @@ impl Resolver<'_> {
   /// object that has replaced a value.
   fn close_required_cycle(&mut self, target_id: u32, reference: Reference<'_>) -> ConfigError {
     let is_followed = self.followed.iter().any(|origin| origin.is_same_place(reference.origin));
-    if !self.options.allow_unresolved()
-      && !reference.origin.is_derived()
-      && !is_followed
-      && !self.is_in_replacing_object(reference.target().segments())
-    {
+    if !reference.origin.is_derived() && !is_followed && !self.is_in_replacing_object(reference.target().segments()) {
       let _ = self.required_cycle.get_or_insert_with(|| unresolved_error(reference));
     }
     ConfigError::Cycle { chain: self.build_cycle_chain(target_id) }
@@ -833,14 +858,28 @@ impl Resolver<'_> {
   }
 
   fn finish_substitution(&mut self, slot: ResolvedSlot, reference: Reference<'_>) -> Result<ResolvedSlot, ConfigError> {
-    // A replacing object exposes an omitted child only after the original reference has passed the cycle checks.
-    let reading = CopiedReading::of_reference(reference.optional);
-    if matches!(slot, ResolvedSlot::Omitted) && self.is_in_replacing_object(reference.target().segments()) {
-      if let Some(variable) = self.read_env(reference, None)? {
-        return self.finish_copy(ResolvedSlot::Value(variable), reading, reference);
+    if matches!(slot, ResolvedSlot::Omitted) {
+      if let Some(exposed) = self.exposed_value(reference)? {
+        return Ok(exposed);
       }
     }
-    self.finish_copy(slot, reading, reference)
+    self.finish_copy(slot, CopiedReading::of_reference(reference.optional), reference)
+  }
+
+  /// What `reference` reads when the object around its target has replaced another value and gives the target no value.
+  /// That is the variable, and for an included reference first the value of its path from the root.
+  fn exposed_value(&mut self, reference: Reference<'_>) -> Result<Option<ResolvedSlot>, ConfigError> {
+    if !self.is_in_replacing_object(reference.target().segments()) {
+      return Ok(None);
+    }
+    if reference.place() == LookupPlace::IncludeSite {
+      let from_root = reference.path_from_root()?;
+      return self.eval_substitution(Reference { from_root: Some(&from_root), ..reference }).map(Some);
+    }
+    let Some(value) = self.read_env(reference, None)? else {
+      return Ok(None);
+    };
+    self.finish_copy(ResolvedSlot::Value(value), CopiedReading::of_reference(reference.optional), reference).map(Some)
   }
 
   /// Hands on the value of the field that `reference` names. A copy that is left behind remembers its `reading`.
@@ -868,17 +907,21 @@ impl Resolver<'_> {
   }
 
   fn unresolved_or_err(&self, reference: Reference<'_>) -> Result<ResolvedSlot, ConfigError> {
-    if self.options.allow_unresolved() {
-      Ok(ResolvedSlot::Value(ConfigValue::Unresolved(Unresolved::Substitution {
+    self.stay_unresolved(reference).ok_or_else(|| unresolved_error(reference))
+  }
+
+  /// The reference as it is written, when a partial resolve may leave it for a later one.
+  fn stay_unresolved(&self, reference: Reference<'_>) -> Option<ResolvedSlot> {
+    let written = || {
+      ResolvedSlot::Value(ConfigValue::Unresolved(Unresolved::Substitution {
         path: reference.path.clone(),
         include_keys: reference.include_keys,
         optional: reference.optional,
         list_suffix: reference.list_suffix,
         origin: reference.origin.clone(),
-      })))
-    } else {
-      Err(unresolved_error(reference))
-    }
+      }))
+    };
+    self.options.allow_unresolved().then(written)
   }
 
   /// Runs `read` in `scope`, and goes back to the current one after it.
@@ -945,25 +988,27 @@ impl Resolver<'_> {
       };
       acc = Some(match acc {
         | Some(left) => self.concat_resolved(current_path, left, &gap, next)?,
-        | None => self.join_gap(&gap, next, true)?,
+        | None if gap.is_empty() => next,
+        | None => {
+          let text = ConfigValue::String(take(&mut gap), next.origin().clone());
+          self.concat_resolved(current_path, text, "", next)?
+        },
       });
       gap.clear();
     }
     match acc {
-      | Some(value) => self.join_gap(&gap, value, false).map(ResolvedSlot::Value),
+      | Some(value) => self.join_trailing_gap(&gap, value).map(ResolvedSlot::Value),
       | None if gap.is_empty() => Ok(ResolvedSlot::Omitted),
       | None => Ok(ResolvedSlot::Value(ConfigValue::String(gap, origin.clone()))),
     }
   }
 
-  /// Joins the whitespace next to an omitted substitution, which stands for an empty string beside
-  /// a simple value and for an empty list or object beside a list or object.
-  fn join_gap(&mut self, gap: &str, value: ConfigValue, leading: bool) -> Result<ConfigValue, ConfigError> {
+  /// The whitespace before an omitted substitution at the end counts only after a simple value.
+  fn join_trailing_gap(&mut self, gap: &str, value: ConfigValue) -> Result<ConfigValue, ConfigError> {
     if gap.is_empty() || matches!(value, ConfigValue::List(..) | ConfigValue::Object(_)) {
       return Ok(value);
     }
-    let text = value_to_concat_string(&value);
-    let joined = if leading { [gap, &text].concat() } else { [&text, gap].concat() };
+    let joined = [&value_to_concat_string(&value), gap].concat();
     self.consume_budget(joined.len() as u64, 0)?;
     Ok(ConfigValue::String(joined, value.origin().clone()))
   }
@@ -986,23 +1031,11 @@ impl Resolver<'_> {
         self.consume_budget(text.len() as u64, 0)?;
         Ok(ConfigValue::String(text, origin))
       },
-      | (ConcatDecision::AppendLists, ConfigValue::List(mut a, origin), ConfigValue::List(b, _)) => {
-        a.extend(b);
-        Ok(ConfigValue::List(a, origin))
+      | (ConcatDecision::AppendLists | ConcatDecision::MergeObjects, mut joined, r) => {
+        joined.join_container(r);
+        Ok(joined)
       },
-      | (ConcatDecision::AppendLists, ConfigValue::List(mut a, origin), ConfigValue::Object(b)) => {
-        a.extend(indexed_values(b.entries().iter().map(|(k, v)| (k.as_str(), v.clone()))));
-        Ok(ConfigValue::List(a, origin))
-      },
-      | (ConcatDecision::AppendLists, ConfigValue::Object(a), ConfigValue::List(b, _)) => {
-        let mut items = indexed_values(a.entries().iter().map(|(k, v)| (k.as_str(), v.clone())));
-        items.extend(b);
-        Ok(ConfigValue::List(items, a.origin().clone()))
-      },
-      | (ConcatDecision::MergeObjects, ConfigValue::Object(a), ConfigValue::Object(b)) => {
-        Ok(ConfigValue::Object(b.with_fallback(&a)))
-      },
-      | _ => Err(ConfigError::WrongType {
+      | (ConcatDecision::Reject, ..) => Err(ConfigError::WrongType {
         path: current_path.render(),
         expected: concat_kind_label(left_kind),
         actual: concat_kind_label(right_kind),
@@ -1016,9 +1049,6 @@ impl Resolver<'_> {
     layers: &[ConfigValue],
     origin: &Origin,
   ) -> Result<ResolvedSlot, ConfigError> {
-    if self.env.is_none() {
-      return self.eval_layers(current_path, layers, origin);
-    }
     let budget = self.budget;
     self.stacks.push(StackProgress::new(current_path.segments(), self.followed.len()));
     let result = self.eval_layers(current_path, layers, origin);
@@ -1055,6 +1085,12 @@ impl Resolver<'_> {
         | (None, Some(slot)) => (slot, false),
         | (None, None) => self.with_omissions(self.omissions.enter_layer(), |resolver| {
           resolver.in_layer(current_path.segments(), layers, index, |resolver| {
+            match (&winner, layer) {
+              | (Some(ConfigValue::Object(above)), ConfigValue::Object(below)) if !above.hides_entries_of(below) => {
+                resolver.check_hidden_entries(current_path, above, below)?;
+              },
+              | _ => {},
+            }
             let slot = resolver.eval_value(current_path, &visible, false)?;
             Ok((slot, resolver.active_layers.last().is_none_or(|layer| layer.is_met.get())))
           })
@@ -1072,6 +1108,12 @@ impl Resolver<'_> {
       };
       self.know_layer(current_path, layers, index, &value);
       self.leave_stack_layer(&visible, &value);
+      let has_at_most_a_list_below = matches!(layers[index + 1..], [] | [ConfigValue::List(..)]);
+      if let Some(top @ ConfigValue::Object(_)) = &winner {
+        if has_at_most_a_list_below && top.is_resolved() && value.is_list_copy() {
+          return Ok(ResolvedSlot::Value(top.with_ignores_fallbacks()));
+        }
+      }
       if matches!(value, ConfigValue::Unresolved(_)) {
         let mut kept: Vec<ConfigValue> = winner.into_iter().collect();
         kept.push(value);
@@ -1088,6 +1130,31 @@ impl Resolver<'_> {
       winner = Some(merged);
     }
     Ok(winner.map_or(ResolvedSlot::Omitted, ResolvedSlot::Value))
+  }
+
+  /// Evaluates the entries of `below` that `above` hides, and drops their values. A reference that leads back to such
+  /// an entry reads the value that hides it.
+  fn check_hidden_entries(
+    &mut self,
+    path: &ConfigPath,
+    above: &ConfigObject,
+    below: &ConfigObject,
+  ) -> Result<(), ConfigError> {
+    for (key, value) in below.entries() {
+      let Some(winner) = above.get(key) else {
+        continue;
+      };
+      let entry = ConfigPath::from_segments([path.segments(), from_ref(key)].concat())?;
+      if winner.hides(value) {
+        self.hidden_entries.push(entry.clone());
+        let result = self.eval_value(&entry, value, false);
+        let _ = self.hidden_entries.pop();
+        let _ = result?;
+      } else if let (ConfigValue::Object(above), ConfigValue::Object(below)) = (winner, value) {
+        self.check_hidden_entries(&entry, above, below)?;
+      }
+    }
+    Ok(())
   }
 
   fn intern(&mut self, path: &ConfigPath, layers_left: Option<LayersLeft>) -> u32 {
@@ -1172,12 +1239,13 @@ fn unresolved_error(reference: Reference<'_>) -> ConfigError {
 
 /// Whether the operands of the field at `path`, some of which are not resolved, become one value now.
 fn join_of(slots: &[(&ConcatPart, ResolvedSlot)], path: &ConfigPath) -> OperandJoin {
-  let are_objects = slots.iter().all(|(_, slot)| matches!(slot, ResolvedSlot::Value(ConfigValue::Object(_))));
-  let has_replaced = slots
-    .iter()
-    .any(|(_, slot)| matches!(slot, ResolvedSlot::Value(ConfigValue::Object(object)) if object.has_replaced_a_value()));
-  let leads_back = slots.iter().any(|(_, slot)| matches!(slot, ResolvedSlot::Value(v) if v.leads_to(path.segments())));
-  OperandJoin::decide(are_objects, has_replaced, leads_back)
+  let mut values = slots.iter().filter_map(|(_, slot)| match slot {
+    | ResolvedSlot::Value(value) => Some(value),
+    | ResolvedSlot::Omitted => None,
+  });
+  let are_containers = values.clone().all(ConfigValue::is_container);
+  let leads_back = values.any(|value| value.leads_to(path.segments()));
+  OperandJoin::decide(are_containers, true, leads_back)
 }
 
 fn value_to_concat_string(value: &ConfigValue) -> String {

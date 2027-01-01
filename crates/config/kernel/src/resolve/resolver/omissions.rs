@@ -50,9 +50,10 @@ impl Resolver<'_> {
     }
   }
 
-  /// Without an environment, an omission is the same for every reader.
+  /// Whether an omission found here is the same for every later reader. An included reference can still find a value at
+  /// the root, so this does not depend on an environment.
   pub(super) fn shares_omissions(&self) -> bool {
-    self.env.is_none() || self.omissions.is_shared()
+    self.omissions.is_shared()
   }
 
   /// Runs `read` while omissions are shared as `omissions` says, and goes back to the current state after it.
@@ -72,9 +73,6 @@ impl Resolver<'_> {
 
   /// Whether a reference that stands here passes over the definition at `path`, which the object around it has lost.
   pub(super) fn reads_removed_child(&mut self, path: &ConfigPath) -> bool {
-    if self.env.is_none() {
-      return false;
-    }
     let is_gone = self.is_gone(path) || self.is_lost_above(path);
     let passes_over = self.omissions.passes_over(is_gone, self.settled.get(path).copied());
     if self.omissions.is_shared() {
@@ -213,9 +211,9 @@ impl Resolver<'_> {
     stack.has_replaced
   }
 
-  /// Whether the resolved object around `path` lacks it. Only told with an environment.
+  /// Whether the resolved object around `path` lacks it.
   pub(super) fn is_gone(&self, path: &ConfigPath) -> bool {
-    self.env.is_some() && (self.gone.contains(path) || self.is_missing_in_resolved_parent(path))
+    self.gone.contains(path) || self.is_missing_in_resolved_parent(path)
   }
 
   /// Whether a field around `path` has its final value, and that value has nothing at `path`.
@@ -241,9 +239,9 @@ impl Resolver<'_> {
   }
 
   /// Whether an object around `path` has replaced a value of another kind. While the entry itself is evaluated, a value
-  /// of it in a lower layer comes first. Only told with an environment.
+  /// of it in a lower layer comes first.
   pub(super) fn is_in_replacing_object(&mut self, path: &[String]) -> bool {
-    if self.env.is_none() || !self.has_replaced_around(path) {
+    if !self.has_replaced_around(path) {
       return false;
     }
     let is_evaluated = self.visit_stack.as_slice().iter().any(|&id| self.id_paths[id as usize].segments() == path);

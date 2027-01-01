@@ -9,6 +9,10 @@ current_behavior: >-
   configuration tree has no value. `crates/config/kernel/tests/config_layered_omission_test.rs` records both documents.
   The jar also depends on the names of the fields. In `a = ${?c.m}, c = 1, c.m = ${?h}, h = 2` it leaves `a` out, and with
   `p` instead of `c` it gives `a` the 2. In fraktor, `a` is 2 for both names (#10).
+  A required reference that closes a cycle shows the same difference. In `a = 1, a.x = ${a.x}` the jar gives `a.x` the
+  environment variable `a.x` when there is one, and without `a = 1` it fails. In fraktor both documents fail, because
+  `HOCON.md` lets only an optional reference leave a cycle out. `crates/config/kernel/tests/config_env_omission_test.rs`
+  records it (#10).
 issue: '#3'
 resolution_plan: >-
   Keep. A number that is overridden should not change what a reference to the overriding object reads.
