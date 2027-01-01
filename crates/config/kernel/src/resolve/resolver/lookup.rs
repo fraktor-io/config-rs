@@ -688,7 +688,7 @@ impl Resolver<'_> {
       is_probe: self.asks_for_entry,
       exposures: self.exposures,
     };
-    let known = links.answer(&question, &self.active_layers).filter(|_| is_plain).cloned();
+    let known = if is_plain { links.answer(&question, &self.active_layers) } else { None };
     let (outcome, holds_everywhere) = match known {
       | Some(outcome) => (outcome, true),
       | None => {
@@ -701,10 +701,10 @@ impl Resolver<'_> {
         let depth = self.active_layers.len();
         let holds_everywhere = self.walk_cut.end_visit(depth);
         self.walk_cut = around.join(self.walk_cut);
-        let is_same_everywhere = links.leave(entered, depth) && holds_everywhere;
+        let reads = links.leave(entered, depth).filter(|_| is_plain && holds_everywhere);
         let outcome = outcome?;
-        if is_plain && is_same_everywhere && !outcome.as_ref().is_some_and(marks_stack) {
-          links.know(question, outcome.clone());
+        if let Some(reads) = reads.filter(|_| !outcome.as_ref().is_some_and(marks_stack)) {
+          links.know(question, outcome.clone(), reads);
         }
         (outcome, holds_everywhere)
       },
