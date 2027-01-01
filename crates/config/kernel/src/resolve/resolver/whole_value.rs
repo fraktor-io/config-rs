@@ -26,10 +26,11 @@ pub(super) enum WholeValue {
 }
 
 impl Resolver<'_> {
-  /// The value of `concatenation`, which the current lookup has met at `field`.
+  /// The value of `concatenation`, which the current lookup has met at `field` and follows `rest` in.
   pub(super) fn whole_value(
     &mut self,
     field: &[String],
+    rest: &[String],
     concatenation: &ConfigValue,
   ) -> Result<WholeValue, ConfigError> {
     let path = ConfigPath::from_segments(field.to_vec())?;
@@ -52,26 +53,31 @@ impl Resolver<'_> {
     self.push_node(visit)?;
     // A stack that the lookup has walked through is complete, so nothing from before the walk adds to it.
     let scope = layer.map(|place| replace(&mut self.active_layers[place].scope, self.scope.whole()));
-    let chain = self.chain.follow(self.active_layers.len());
     let private_before = self.private_omissions;
     let reference_visits = replace(&mut self.reference_visits, ReferenceVisits::new());
-    let result = self.in_chain(chain, |resolver| {
-      if layer.is_some() {
-        resolver.eval_value(&path, concatenation, false)
-      } else {
-        resolver.eval_entry(&path, concatenation, true, true)
-      }
-    });
+    let result = if layer.is_some() {
+      self.eval_value(&path, concatenation, false)
+    } else {
+      self.only_definitions.push((path.clone(), self.active_layers.len()));
+      let slot = self.eval_entry(&path, concatenation, true, true);
+      let _ = self.only_definitions.pop();
+      slot
+    };
     self.reference_visits = reference_visits;
     if let (Some(place), Some(scope)) = (layer, scope) {
       self.active_layers[place].scope = scope;
     }
     let is_settled = self.pop_node(visit);
     let slot = result?;
-    if layer.is_none() {
+    let holds_later = match &slot {
+      | ResolvedSlot::Value(value) if self.env.is_some() => has_entry_at(value, rest),
+      | ResolvedSlot::Value(_) => !has_list_operand(concatenation),
+      | ResolvedSlot::Omitted => false,
+    };
+    let is_kept = is_settled || (holds_later && !self.is_probing);
+    if layer.is_none() && is_kept {
       self.remember(&path, &slot, concatenation, is_settled, private_before);
     }
-    let is_kept = is_settled || matches!(slot, ResolvedSlot::Value(_));
     let value = WholeValue::of(slot);
     if is_kept {
       let _ = self.whole_values.insert(visit, (concatenation.clone(), value.clone()));
@@ -106,12 +112,10 @@ impl Resolver<'_> {
   }
 
   /// Whether the layer with which `left` layers of `field` begin was active before the current lookup.
-  fn is_active_layer(&self, field: &[String], left: usize) -> bool {
+  pub(super) fn is_active_layer(&self, field: &[String], left: usize) -> bool {
     let is_before = |place| self.walks.last().is_none_or(|walk| !walk.owns(place));
     let layers = self.active_layers.iter().enumerate().take_while(|&(place, _)| is_before(place));
-    layers
-      .map(|(_, layer)| layer)
-      .any(|layer| layer.field == field && layer.looks_back && layer.below.len() + 1 == left)
+    layers.map(|(_, layer)| layer).any(|layer| layer.field == field && layer.below.len() + 1 == left)
   }
 
   /// The place of the layer of `field` that the current lookup reads, unless the field has one definition only.
@@ -135,4 +139,15 @@ impl WholeValue {
       | ResolvedSlot::Omitted => Self::HasNone,
     }
   }
+}
+
+fn has_entry_at(value: &ConfigValue, path: &[String]) -> bool {
+  path.iter().try_fold(value, |value, key| value.entry(key)).is_some()
+}
+
+fn has_list_operand(concatenation: &ConfigValue) -> bool {
+  let ConfigValue::Unresolved(Unresolved::Concatenation(parts, _)) = concatenation else {
+    return false;
+  };
+  parts.iter().any(|part| matches!(part.value(), ConfigValue::List(..)))
 }

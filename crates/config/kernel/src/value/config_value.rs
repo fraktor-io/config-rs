@@ -202,6 +202,26 @@ impl ConfigValue {
     matches!(self, Self::List(..) | Self::Object(_))
   }
 
+  /// Whether this is a list with entries that wait for a later pass, which another field or a lower layer holds as well.
+  pub(crate) fn is_list_copy(&self) -> bool {
+    match self {
+      | Self::Unresolved(Unresolved::Copied { value, .. }) => value.merge_layers().iter().all(Self::is_list_or_copy),
+      | Self::Unresolved(Unresolved::Concatenation(parts, _)) => {
+        parts.iter().all(|part| part.value().is_list_or_copy())
+      },
+      | _ => false,
+    }
+  }
+
+  fn is_list_or_copy(&self) -> bool {
+    matches!(self, Self::List(..)) || self.is_list_copy()
+  }
+
+  /// Whether `MergeDecision` keeps this value unchanged over `below`.
+  pub(crate) fn hides(&self, below: &Self) -> bool {
+    MergeDecision::decide(self.value_kind(), below.value_kind()) == MergeDecision::KeepWinner
+  }
+
   pub(crate) fn value_kind(&self) -> ValueKind {
     match self {
       | Self::Null(_)
@@ -338,6 +358,11 @@ impl ConfigValue {
   pub(crate) fn named_field(&self, path: &[String]) -> NamedField {
     match self {
       | Self::Unresolved(Unresolved::Copied { field, .. }) if field.segments() == path => NamedField::Itself,
+      | Self::Unresolved(Unresolved::Substitution { path: target, .. })
+        if target.len() < path.len() && path.starts_with(target.segments()) =>
+      {
+        NamedField::Nothing
+      },
       | Self::Unresolved(Unresolved::Substitution { .. } | Unresolved::Copied { .. }) => NamedField::Another,
       | _ => NamedField::Nothing,
     }

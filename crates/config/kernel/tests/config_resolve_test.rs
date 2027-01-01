@@ -405,7 +405,7 @@ fn whitespace_between_substitutions_counts_only_for_simple_values() {
     list_then_omitted = [7] ${?none}
     omitted_then_list = ${?none} [8]
     omitted_between = ${l1} ${?none} ${l2}
-    omitted_then_object = ${?none} ${o2}
+    omitted_then_object = ${?none} { q = 2 }
     text_around_omitted = x ${?none} y
     text_before_omitted = x ${?none}
     text_after_omitted = ${?none} y
