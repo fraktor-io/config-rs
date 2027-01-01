@@ -427,6 +427,26 @@ fn the_steps_of_repeated_optional_layers_stay_far_below_the_limit() {
   }
 }
 
+/// The lookup of `d` reads `d.x` for a reader that has met the field again, and for one that has not. Only the second is
+/// led back by `Resolver::visit_of_entry`, so the two have different answers, and none may stand for the other. A
+/// resolution that keeps no answers gives these values.
+///
+/// `com.typesafe:config:1.4.9` gives `{"k":42}` for `d`, where the re-entry rule of `visit_of_entry` gives 42. That rule is
+/// open in #10.
+#[test]
+fn a_reader_that_has_met_its_field_again_does_not_share_its_answers() {
+  let expected = r#"{"a":{"k":{"x":42}},"b":{"k":{"x":42}},"c":{"k":42},"d":42,"f":{"x":42}}"#;
+  let fields = "a.k = ${?f}, f = { x = ${?d} }, d = { k = 42 }, d = ${?b}, d = ${?c.k}";
+  for hocon in [
+    [fields, ", e = ${?d.sub}, c = ${?d}, c = ${?b}, c = ${?e}, c = { k = ${?u} }, b = ${?a}"].concat(),
+    [fields, ", c = ${?d}, c = ${?b}, c = { k = ${?u} }, b = ${?a}"].concat(),
+  ] {
+    for resolve in [without_env, with_empty_env] {
+      assert_eq!(resolve(&hocon), expected, "{hocon}");
+    }
+  }
+}
+
 /// Re-entering a field with a multi-layer merge stack while resolving its enclosing object yields omission rather than
 /// closing a cycle, unless the layer is a single-layer stack, reached by lookback, or stands above a value that an
 /// object around it hides (#10).

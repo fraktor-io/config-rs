@@ -41,6 +41,9 @@ pub(super) struct Question {
   pub(super) is_probe: bool,
   /// How often a resolved object had exposed omissions when the link was asked for. A variable may answer after that.
   pub(super) exposures: u64,
+  /// Whether the lookup stands in a field that it has met again. An entry that it finds there belongs to the evaluation of
+  /// that field, and does not lead back (`Resolver::visit_of_entry`).
+  pub(super) is_reentered: bool,
 }
 
 /// The links of one lookup, and what they gave as an `Answer`.
@@ -137,10 +140,14 @@ impl<Answer: Clone> Links<Answer> {
   pub(super) fn leave(&mut self, entered: EnteredLink, depth: usize) -> Option<BTreeSet<Link>> {
     self.reads.extend(self.followed.pop());
     let reads = replace(&mut self.reads, entered.reads);
-    self.reads.extend(reads.iter().cloned());
     let is_apart = self.overlap.end_visit(depth);
     self.overlap = entered.overlap.join(self.overlap);
-    (is_apart && self.cycles == entered.cycles).then_some(reads)
+    if !is_apart || self.cycles != entered.cycles {
+      self.reads.extend(reads);
+      return None;
+    }
+    self.reads.extend(reads.iter().cloned());
+    Some(reads)
   }
 
   /// Keeps the `answer` to `question`, and the links that [`Self::leave`] has returned for it.

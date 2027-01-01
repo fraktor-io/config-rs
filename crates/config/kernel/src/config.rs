@@ -201,38 +201,40 @@ impl Config {
   ///
   /// Nested objects (including empty objects) are traversed recursively rather than emitted as
   /// leaf entries, so each returned key is a rendered path expression (quoted where required) that
-  /// resolves back via [`Self::get_value`] and [`Self::has_path`] at any tree depth.
+  /// leads to its value at any tree depth. Before the resolve, a substitution is one entry, and so is a
+  /// concatenation or a list with a substitution in it. Each of them stays one entry on top of other layers.
   ///
-  /// Before the resolve, this lists the fields of every object that [`Self::get_object`] can read. In
-  /// `p = 1, p.c = ${?u}`, these are the fields of `p`, whose object replaces the 1 whatever `u` is. What a reference may
-  /// still replace or extend is one entry with an unresolved value, and the getters fail with
-  /// [`ConfigError::NotResolved`] for its path. The value is owned when several layers of the object define the field
-  /// together. Otherwise it is borrowed.
+  /// Upstream analogue: Lightbend config `Config.entrySet`.
   ///
-  /// This is an intended difference from `entrySet` of Lightbend config 1.4.9, which fails for the whole configuration
-  /// when a merge that waits for the resolve has an object on top.
-  pub fn entries(&self) -> Vec<(String, Cow<'_, ConfigValue>)> {
+  /// # Errors
+  ///
+  /// Returns [`ConfigError::NotResolved`] with the path of an object that must merge with the layers below it first, as in
+  /// `p = ${?u}, p.z = 2` and in `p = 1, p.c = ${?u}`. A resolved configuration has no such object.
+  pub fn entries(&self) -> Result<Vec<(String, Cow<'_, ConfigValue>)>, ConfigError> {
     let mut out = Vec::new();
     let mut prefix: Vec<String> = Vec::new();
-    let mut stack = vec![layered_fields([&self.root]).into_iter()];
-    while let Some(fields) = stack.last_mut() {
-      let Some((key, definitions)) = fields.next() else {
+    let mut stack = vec![self.root.entries().iter()];
+    while let Some(iter) = stack.last_mut() {
+      let Some((key, value)) = iter.next() else {
         let _ = stack.pop();
         let _ = prefix.pop();
         continue;
       };
       prefix.push(key.clone());
-      match fields_or_leaf(&definitions) {
-        | Some(FieldsOrLeaf::Fields(fields)) => {
-          stack.push(fields.into_iter());
+      match value {
+        | ConfigValue::Null(_) => {},
+        | ConfigValue::Object(child) => {
+          stack.push(child.entries().iter());
           continue;
         },
-        | Some(FieldsOrLeaf::Leaf(value)) => out.push((render_path_segments(&prefix), value)),
-        | None => {},
+        | _ if matches!(top_layer(value), ConfigValue::Object(_)) => {
+          return Err(ConfigError::NotResolved { path: render_path_segments(&prefix) });
+        },
+        | _ => out.push((render_path_segments(&prefix), Cow::Borrowed(value))),
       }
       let _ = prefix.pop();
     }
-    out
+    Ok(out)
   }
 
   /// Returns `true` when `path` exists and its value is not `null`.
@@ -674,46 +676,19 @@ fn merged_object(layers: &[&ConfigValue], kind: ValueKind) -> Option<ConfigValue
   Some(ConfigValue::Object(if kind == ValueKind::ClosedObject { merged.with_ignores_fallbacks() } else { merged }))
 }
 
-/// The fields of an object, each with what the layers of the object have for it, winner first.
-type LayeredFields<'a> = BTreeMap<&'a String, Vec<&'a ConfigValue>>;
-
-/// What [`Config::entries`] finds at a path.
-enum FieldsOrLeaf<'a> {
-  Fields(LayeredFields<'a>),
-  Leaf(Cow<'a, ConfigValue>),
-}
-
-fn layered_fields<'a>(layers: impl IntoIterator<Item = &'a ConfigObject>) -> LayeredFields<'a> {
-  let mut fields = LayeredFields::new();
-  for (key, value) in layers.into_iter().flat_map(ConfigObject::entries) {
-    fields.entry(key).or_default().push(value);
+/// The layer that wins in the merge stack of `value`, or `value` itself when it waits for no merge.
+fn top_layer(mut value: &ConfigValue) -> &ConfigValue {
+  while let ConfigValue::Unresolved(unresolved) = value {
+    value = match unresolved {
+      | Unresolved::DelayedMerge(layers, _) => match layers.first() {
+        | Some(top) => top,
+        | None => break,
+      },
+      | Unresolved::Copied { value, .. } => value,
+      | Unresolved::Substitution { .. } | Unresolved::Concatenation(..) => break,
+    };
   }
-  fields
-}
-
-/// Reads the field that the layers of an object define as `definitions`, winner first. It has fields of its own exactly
-/// when [`merged_object`] gives it a value, and nothing when it is `null`.
-fn fields_or_leaf<'a>(definitions: &[&'a ConfigValue]) -> Option<FieldsOrLeaf<'a>> {
-  let (layers, _) = visible_layers(definitions.iter().copied());
-  let objects: Vec<&ConfigObject> = layers
-    .iter()
-    .filter_map(|layer| match layer {
-      | ConfigValue::Object(object) => Some(object),
-      | _ => None,
-    })
-    .collect();
-  if objects.len() == layers.len() {
-    return Some(FieldsOrLeaf::Fields(layered_fields(objects)));
-  }
-  let value = match layers.as_slice() {
-    | [ConfigValue::Null(_), ..] => return None,
-    | [only] if only.value_kind() != ValueKind::Unresolved => Cow::Borrowed(*only),
-    | _ => {
-      let (top, below) = definitions.split_first()?;
-      below.iter().fold(Cow::Borrowed(*top), |merged, value| Cow::Owned(merged.with_fallback(value)))
-    },
-  };
-  Some(FieldsOrLeaf::Leaf(value))
+  value
 }
 
 /// Keeps the values that [`MergeDecision`] lets take part in the merge, winner first, and tells the kind of the result.

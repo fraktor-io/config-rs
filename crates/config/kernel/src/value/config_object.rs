@@ -248,7 +248,8 @@ fn merge_objects_iter(winner: &ConfigObject, fallback: &ConfigObject) -> ConfigO
         | MergeDecision::KeepAbsent => {},
         | MergeDecision::KeepWinner => {
           if let Some(val) = w_val {
-            let _ = frame.out.insert(key.to_string(), val.clone());
+            let _ =
+              frame.out.insert(key.to_string(), f_val.map_or_else(|| val.clone(), |below| val.with_fallback(below)));
           }
         },
         | MergeDecision::CloseWinner => {

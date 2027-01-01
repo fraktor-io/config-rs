@@ -148,3 +148,25 @@ fn any_list_getter_agrees_with_its_single_value_getter() {
     }
   }
 }
+
+/// A list with a reference in it does not replace the layers below it before the resolve, so the resolve of an object
+/// above reads all of them. The expected values were observed on the published `com.typesafe:config:1.4.9` (#10).
+#[test]
+fn an_object_above_a_list_with_a_reference_resolves_the_layers_below() {
+  let resolved = |hocon: &str| match config(hocon).resolve() {
+    | Ok(config) => config.to_string(),
+    | Err(ConfigError::UnresolvedSubstitution { .. } | ConfigError::Cycle { .. }) => "unresolved".to_owned(),
+    | Err(error) => error.to_string(),
+  };
+  for (hocon, expected) in [
+    ("p = 1, p = [${u}], p.c = 2", "unresolved"),
+    ("p = [0], p = [${p}], p.c = 2", "unresolved"),
+    ("p = [${u}], p.c = 2", r#"{"p":{"c":2}}"#),
+    ("p = 1, p = [${u}], p = 2", r#"{"p":2}"#),
+    ("p = {a = 1}, p = [${?u}, 2], p.c = 3", r#"{"p":{"c":3}}"#),
+    ("p = {a = 1}, p = [${?p.a}], p.b = 2", r#"{"p":{"b":2}}"#),
+    ("p = [0], p = [${?p}, 1], p = [${?p}, 2]", r#"{"p":[2]}"#),
+  ] {
+    assert_eq!(resolved(hocon), expected, "{hocon}");
+  }
+}

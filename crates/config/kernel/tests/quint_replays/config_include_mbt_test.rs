@@ -169,7 +169,7 @@ fn text_at(config: &Config, path: &str) -> String {
 /// The paths of the fields that tell which documents were read, and where.
 fn documents_read(config: &Config) -> Vec<String> {
   let own_fields = ["Root", "First", "Second", "Outside"];
-  let mut paths: Vec<String> = config.entries().into_iter().map(|(path, _)| path).collect();
+  let mut paths: Vec<String> = config.entries().expect("resolved entries").into_iter().map(|(path, _)| path).collect();
   paths.retain(|path| own_fields.contains(&path.rsplit('.').next().unwrap_or(path)));
   paths.sort_unstable();
   paths
