@@ -27,8 +27,9 @@ Do this once.
 1. Create a GitHub App with the repository permissions **Contents: write** and **Pull requests: write**, and install it on this repository. Store its ID in the variable `MERGE_LINE_APP_ID` and its private key in the secret `MERGE_LINE_APP_PRIVATE_KEY`. The workflows need the App because a tag that is pushed with `GITHUB_TOKEN` starts no other workflow.
 2. Create the environment `release` in the repository settings. Under **Deployment branches and tags**, allow only `main` and the tag pattern `v*.*.*`. Do not add required reviewers before `1.0`.
 3. Turn on **Private vulnerability reporting** in the security settings. [SECURITY.md](../../SECURITY.md) sends reporters there.
+4. Create a GitHub App named `fraktor-release-sync` with the repository permission **Contents: write**, and install it only on `fraktor-io/fraktor-rs`. In the settings of the organization, store its ID in the variable `FRAKTOR_RELEASE_SYNC_APP_ID` and its private key in the secret `FRAKTOR_RELEASE_SYNC_APP_PRIVATE_KEY`, and give this repository access to both. [Notify fraktor-rs](#notify-fraktor-rs) uses them.
 
-Without the App, `Lib Bump Version` opens no pull request, and it only warns when it finds a version bump to tag. Push the tag yourself in that case.
+Without the first App, `Lib Bump Version` opens no pull request, and it only warns when it finds a version bump to tag. Push the tag yourself in that case.
 
 ## Make a release
 
@@ -80,6 +81,20 @@ An upload cannot be undone. A version can only be [yanked](https://doc.rust-lang
 - `package` compiles the crates and holds no credential. It seals the digest of every package and of `Cargo.lock`.
 - `publish` is the only job with `id-token: write`. It packages each crate again and uploads it only if the digest is the sealed one. It moves to the next crate only when crates.io serves the uploaded one with that checksum. It revokes its token at the end, even after a failure.
 - `confirm` reads the checksum of every crate from the sparse index and from the API of crates.io, without a credential.
+
+### Notify fraktor-rs
+
+When `confirm` has verified every crate, the job `notify-fraktor-rs` sends a `repository_dispatch` event to `fraktor-io/fraktor-rs`. The event type is `first-party-crate-released`, and `client_payload` has these fields:
+
+| Field | Value |
+| :--- | :--- |
+| `source_repo` | `fraktor-io/config-rs` |
+| `version` | The released version without the `v`, from `release-manifest.json` |
+| `crates` | The names of the published crates in publish order, from `release-manifest.json` |
+
+The job runs only in this repository, and only for a release that uploads to crates.io. A resumed release sends the event again, so the receiver must accept a repeated version.
+
+A failure of this job does not fail the release, because the upload cannot be undone. The run shows a warning and a note in its summary. It does the same when `FRAKTOR_RELEASE_SYNC_APP_ID` is not set, and then it sends nothing. To send the event again, rerun the job or resume the release.
 
 ### Approval
 

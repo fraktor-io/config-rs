@@ -239,6 +239,84 @@ jobs:
           path: ${{ runner.temp }}/release-bundle
       - run: cargo xtask crates-io confirm-all --manifest "$RUNNER_TEMP/release-bundle/release-manifest.json"
 
+  # Tells fraktor-rs about the release once crates.io serves every crate. The upload cannot be undone at this point, so
+  # a failure only warns, and no other job waits for this one.
+  notify-fraktor-rs:
+    name: Notify fraktor-rs
+    needs: [package, confirm]
+    if: ${{ github.repository == 'fraktor-io/config-rs' && needs.package.outputs.live == 'true' && needs.package.outputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions: {}
+    steps:
+      - name: Check the GitHub App configuration
+        id: config
+        env:
+          APP_ID: ${{ vars.FRAKTOR_RELEASE_SYNC_APP_ID }}
+        run: |
+          if [ -n "$APP_ID" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            note="Skipped fraktor-rs release dispatch because FRAKTOR_RELEASE_SYNC_APP_ID is not set."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::${note}"
+            echo "$note" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: ${{ steps.config.outputs.configured == 'true' }}
+        with:
+          name: release-bundle
+          path: ${{ runner.temp }}/release-bundle
+
+      - name: Create a GitHub App token for fraktor-rs
+        id: app
+        if: ${{ steps.config.outputs.configured == 'true' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.FRAKTOR_RELEASE_SYNC_APP_ID }}
+          private-key: ${{ secrets.FRAKTOR_RELEASE_SYNC_APP_PRIVATE_KEY }}
+          owner: fraktor-io
+          repositories: fraktor-rs
+          permission-contents: write
+
+      - name: Send the repository_dispatch event
+        if: ${{ steps.app.outputs.token != '' }}
+        env:
+          DISPATCH_TOKEN: ${{ steps.app.outputs.token }}
+          SOURCE_REPO: ${{ github.repository }}
+          MANIFEST: ${{ runner.temp }}/release-bundle/release-manifest.json
+        run: |
+          echo "::add-mask::${DISPATCH_TOKEN}"
+          payload=$(jq -ce --arg source_repo "$SOURCE_REPO" '
+            def filled: type == "string" and length > 0;
+            (.layers | flatten) as $crates
+            | if (.version | filled) and ($crates | length > 0 and all(.[]; filled)) then
+                {
+                  event_type: "first-party-crate-released",
+                  client_payload: {source_repo: $source_repo, version: .version, crates: $crates}
+                }
+              else
+                error("the release manifest has no version or no crates")
+              end' "$MANIFEST")
+          # The token reaches curl through a file descriptor, because other processes can read command arguments.
+          curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 60 \
+            --config <(printf 'header = "Authorization: Bearer %s"\n' "$DISPATCH_TOKEN") \
+            --header 'Accept: application/vnd.github+json' --header 'X-GitHub-Api-Version: 2022-11-28' \
+            --header 'Content-Type: application/json' --data "$payload" \
+            https://api.github.com/repos/fraktor-io/fraktor-rs/dispatches
+          jq -r '"Sent `\(.event_type)` to fraktor-rs: version `\(.client_payload.version)`, \(.client_payload.crates | length) crates."' \
+            <<< "$payload" >> "$GITHUB_STEP_SUMMARY"
+
+      # Covers every step above, so a missing private key is reported like a rejected request.
+      - name: Report a failed dispatch
+        if: ${{ failure() }}
+        run: |
+          note="Failed to dispatch first-party-crate-released to fraktor-io/fraktor-rs."
+          echo "::warning::${note}"
+          echo "$note" >> "$GITHUB_STEP_SUMMARY"
+
   # With uploads on, a GitHub Release needs the confirmed crates. With uploads off, the sealed packages are enough.
   github-release:
     name: Create the GitHub Release
